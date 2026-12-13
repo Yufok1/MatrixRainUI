@@ -229,7 +229,10 @@ function WANT(field, p)
     local s = field:slot(field.frame - 1 - age)
     for n = 1, s.n do
       if age < field.classLife[s.cls[n]] then
-        want = want + field:copies(s.x[n] - p.shx, s.y[n] - p.shy, s.z[n], p.rect, core.Glyphs.box, function() end, s.f[n], p.view)
+        local a = s.a[n]
+        field:copies(s.x[n] - p.shx, s.y[n] - p.shy, s.z[n], p.rect, core.Glyphs.box, function(_, _, _, _, fade)
+          if math.floor(fade * a * 64 + 0.5) > 0 then want = want + 1 end
+        end, s.f[n], p.view)
       end
     end
   end
@@ -483,7 +486,10 @@ local function bruteCopies(field, R, p)
         local vx = R[1] * x + R[2] * y + R[3] * z
         local vy = R[4] * x + R[5] * y + R[6] * z
         local vz = R[7] * x + R[8] * y + R[9] * z + F
-        if vz > Field.NEAR and vz < Field.FAR then
+        local fa = math.min(1, math.max(0, (vz - Field.NEAR) / 40))
+        local fb = math.min(1, math.max(0, (vz - (Field.FAR - 300)) / 300))
+        local fade = fa * fa * (3 - 2 * fa) * (1 - fb * fb * (3 - 2 * fb))
+        if vz > Field.NEAR and vz < Field.FAR and math.floor(fade * s.a[n] * 64 + 0.5) > 0 then
           local scale = F / vz
           local size = font * scale
           local px, py = cx + vx * scale, cy + vy * scale
@@ -500,6 +506,7 @@ end
 
 test("camera: the window draws every copy the turned view can see, and only those", function()
   local W, ns, f = boot()
+  ns.Rain.BUDGET = 1e9      -- the whole depth, as the original draws it
   f.win:Show()
   W.run(0.5, 60)
   local p = ns.Rain.byWindow[f.win]
@@ -519,6 +526,7 @@ end)
 
 test("camera: with no turn the camera view is the fixed view", function()
   local W, ns, f = boot()
+  ns.Rain.BUDGET = 1e9      -- the whole depth, as the original draws it
   f.win:Show()
   W.run(0.5, 60)
   local p = ns.Rain.byWindow[f.win]
@@ -962,23 +970,109 @@ test("client: a window keeps only about as many textures as it shows at its busi
   end
   for k = 1, 60 do
     W.run(1 / 30, 30)
-    if os.getenv("DBG") and k % 6 == 0 then io.write(("start %d made %d live %d pool %d ring %d cohorts %d\n"):format(k, p.made, p.live, p.npool, p.ring, #p.list)) end
+    if os.getenv("DBG") and k % 6 == 0 then io.write(("start %d made %d live %d pool %d ring %d cohorts %d\n"):format(k, p.pool.made, p.live, p.pool.n, p.ring, #p.list)) end
     if p.live > most then most = p.live end
   end
   for _, cmd in ipairs({ "trails varied", "font 14", "flow crossflow", "trails even", "font 8", "camera gyroscope",
     "camera fixed", "trails varied", "font 12", "camera corkscrew", "view flat", "camera fixed", "view 3d" }) do
     SlashCmdList.MATRIXRAINUI(cmd)
     watch(2)
-    if os.getenv("DBG") then io.write(("%-18s made %6d most %6d live %6d pool %6d\n"):format(cmd, p.made, most, p.live, p.npool)) end
+    if os.getenv("DBG") then io.write(("%-18s made %6d most %6d live %6d pool %6d\n"):format(cmd, p.pool.made, most, p.live, p.pool.n)) end
   end
-  local made = p.made
+  local made = p.pool.made
   assert(made <= most * 1.15 + 600, ("made %d textures for at most %d shown"):format(made, most))
   -- nothing left in a cohort it no longer uses, and the pool holds the rest
-  local held = p.npool
+  local held = p.pool.n
   for _, c in ipairs(p.list) do
     held = held + #c.textures + (c.nactive or 0) + (c.nfree or 0)
   end
   assert(held == made, ("textures held %d, made %d"):format(held, made))
+end)
+
+-- Several windows at once ------------------------------------------------------------
+local function moreWindows(W, ns)
+  local list = {}
+  for i, spec in ipairs({ { "SpellBookFrame", 420, 540, 540 }, { "QuestLogFrame", 980, 500, 520 }, { "ContainerFrame1", 1500, 200, 400 } }) do
+    local w = W.CreateFrame("Frame", spec[1], W.UIParent)
+    w:SetSize(spec[3], spec[4]); w:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", spec[2], -100); w._level = 5
+    w:Hide()
+    list[i] = w
+  end
+  ns.Rain:discover()
+  return list
+end
+
+local function liveTotal(ns)
+  local n = 0
+  for p in pairs(ns.Rain.visible) do n = n + p.live end
+  return n
+end
+
+test("client: more open windows share one budget of glyph copies instead of adding up", function()
+  local W, ns, f = boot()
+  local Field = ns.Field
+  local extra = moreWindows(W, ns)
+  f.win:Show()
+  W.run(3, 30)
+  local one = liveTotal(ns)
+  assert(one > 0)
+  for _, w in ipairs(extra) do w:Show() end
+  local worst = 0
+  W.run(4, 30, function() local n = liveTotal(ns); if n > worst then worst = n end end)
+  local budget = ns.Rain.BUDGET
+  assert(ns.Rain.far < Field.FAR, "the eye sees less far with four windows open: " .. ns.Rain.far)
+  assert(liveTotal(ns) <= budget * 1.15, ("%d copies for a budget of %d"):format(liveTotal(ns), budget))
+  assert(worst <= budget * 1.6, ("%d copies at the worst moment"):format(worst))
+  -- closing them gives the one window its depth back, a step at a time
+  for _, w in ipairs(extra) do w:Hide() end
+  W.run(6, 30)
+  local p = ns.Rain.byWindow[f.win]
+  local whole = Field.FAR
+  local r = p.rect
+  local marksArea = (r[3] - r[1]) * (r[4] - r[2])
+  assert(marksArea > 0)
+  assert(ns.Rain.far >= ns.Rain.NEAREST_FAR)
+  assert(liveTotal(ns) <= budget * 1.15)
+  assert(not ns.Rain.failed, tostring(ns.Rain.failed))
+  -- a small window alone fits the budget and sees the whole depth, as the original does
+  f.win:Hide(); W.run(0.2, 30)
+  extra[3]:Show(); W.run(2, 30)
+  assert(ns.Rain.far == whole, "a bag alone sees " .. ns.Rain.far)
+end)
+
+test("client: opening and closing many windows reuses textures instead of making new ones", function()
+  local W, ns, f = boot()
+  local extra = moreWindows(W, ns)
+  local all = { f.win, extra[1], extra[2], extra[3] }
+  local most = 0
+  local function watch(s) W.run(s, 30, function() local n = liveTotal(ns); if n > most then most = n end end) end
+  for round = 1, 6 do
+    for i, w in ipairs(all) do if (round + i) % 2 == 0 then w:Show() else w:Hide() end end
+    watch(1.5)
+    for _, w in ipairs(all) do w:Show() end
+    watch(1.5)
+    for _, w in ipairs(all) do w:Hide() end
+    watch(0.2)
+  end
+  local made = ns.Rain.pool.made
+  assert(made <= most * 1.3 + 1500, ("made %d textures for at most %d shown at once"):format(made, most))
+end)
+
+test("client: an error while a window opens stops the rain once and says so", function()
+  local W, ns, f = boot()
+  local said = {}
+  _G.print = function(msg) said[#said + 1] = msg end
+  local Panel = ns.Panel
+  local rebuild = Panel.rebuild
+  Panel.rebuild = function() error("boom") end
+  f.win:Show()
+  Panel.rebuild = rebuild
+  f.win:Hide(); f.win:Show()
+  W.run(0.5, 30)
+  assert(ns.Rain.failed, "the rain stopped")
+  local n = 0
+  for _, m in ipairs(said) do if tostring(m):find("stopped after an error", 1, true) then n = n + 1 end end
+  assert(n == 1, "said once, not " .. n)
 end)
 
 test("options: every setting is on the page, each choice list holds its default, and every control works", function()

@@ -114,7 +114,7 @@ function ns.BuildOptions()
 
   header("Rain")
   check("enabled", "Rain behind menus", "Matrix rain on black behind Blizzard's menus and windows. Off puts their own backgrounds back.")
-  slide("strength", "Brightness", 10, 100, 5, "%d%%", "100% is the original's brightness.")
+  slide("strength", "Brightness", 20, 100, 5, "%d%%", "100% is the original's brightness.")
 
   header("Color")
   local palettes = { { "single", "One color" } }

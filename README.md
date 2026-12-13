@@ -74,7 +74,7 @@ reverse | view 3d/flat | camera fixed/corkscrew/gyroscope/showcase |
 speed/density/font/strength <number> | trails even/varied | fade stepped/smooth |
 export | import <code> | reset`
 
-Checks: `probe` and `stats` (cost), `text` (each open window's text and
+Checks: `probe` and `stats` (cost; how far into the rain the open windows see), `budget <number>` (glyph copies all open windows share, 10000 by default; lower is lighter on the game), `text` (each open window's text and
 anything still too dark), `art` (art hidden in each open window), `leave`
 (leave the open windows as Blizzard draws them; again to undo, or
 `/mrui leave <WindowName>`), `steer` (print each movement key as it lands).

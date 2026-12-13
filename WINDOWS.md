@@ -1,4 +1,4 @@
-# What MatrixRainUI does to each window (0.3.2)
+# What MatrixRainUI does to each window (0.3.3)
 
 Rule: only decorative backdrop art goes black (parchment, stone, wood, the
 frame's backdrop and the race or class art behind a model). Anything you read
@@ -71,6 +71,24 @@ Blizzard's bag windows with their own, so their bags get no rain.
 In game: `/mrui art` lists the art hidden in each open window, `/mrui text`
 lists any text still too dark, `/mrui leave` leaves the open windows as
 Blizzard draws them (again to undo).
+
+## Fixed in 0.3.3
+
+- Lag with several windows open. Each window drew its own full view of the
+  rain, so two or three windows cost two or three times as much (about
+  35,000 glyphs for three). All open windows now share one budget of
+  glyph copies (10,000; `/mrui budget <number>` changes it). When more
+  windows are open the eye sees less far into the rain: the farthest,
+  smallest and dimmest layers go first, fading out nearer instead of at
+  the far edge. One window of ordinary size still sees almost the whole
+  depth.
+- Windows also share one pool of textures, so opening and closing many
+  windows no longer keeps making new ones, and windows are looked over
+  one at a time instead of all in the same frame.
+- Copies too faint to show (rounded to no brightness) are no longer drawn.
+- Any error while a window opens or closes, or in an event, now stops the
+  rain once with a line in chat, the same as an error while it draws.
+- The lowest brightness is 20%.
 
 ## Fixed in 0.3.2
 

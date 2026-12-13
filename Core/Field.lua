@@ -800,13 +800,15 @@ end
 -- Visit every on-screen copy of one mark that touches a screen rectangle.
 -- rect = { left, top, right, bottom } in field pixels, y down. bounds =
 -- glyph box in em units { left, top, right, bottom } (y up, like font metrics).
--- view (optional) = { cx, cy, p }: the eye's screen center and the morph's
--- perspective. visit(sx, sy, size, depth, frustumAlpha) gets the glyph's
--- baseline origin; depth is the mark's true depth.
+-- view (optional) = { cx, cy, p, far }: the eye's screen center, the
+-- morph's perspective and how far the eye sees (Field.FAR unless the rain
+-- is sharing its work among many windows). visit(sx, sy, size, depth,
+-- frustumAlpha) gets the glyph's baseline origin; depth is the mark's true
+-- depth.
 function Field:copies(x, y, z, rect, bounds, visit, font, view)
   local F, near, far = Field.FOCAL, Field.NEAR, Field.FAR
   local cx, cy, p = self.cx, self.cy, 1
-  if view then cx, cy, p = view[1], view[2], view[3] or 1 end
+  if view then cx, cy, p, far = view[1], view[2], view[3] or 1, view[4] or far end
   local spanX, spanY = self.spanX, self.spanY
   font = font or self.font
   local bl, bt, br, bb = bounds[1], bounds[2], bounds[3], bounds[4]
@@ -853,6 +855,30 @@ function Field:copies(x, y, z, rect, bounds, visit, font, view)
     end
   end
   return visited
+end
+
+-- About how many copies of one live mark land in each field pixel of a
+-- window when the eye sees as far as `far` (perspective p). copies() draws
+-- one layer per Z_SPAN of depth, and a layer at projected depth D is
+-- tiled (D / FOCAL)^2 times as densely as the focal one, so the far
+-- layers hold most of the copies.
+function Field:copiesPerPixel(far, p)
+  p = p or 1
+  local F, near = Field.FOCAL, Field.NEAR
+  local sum
+  if p <= 0 then
+    sum = Field.Z_SPAN                -- flat: one layer, at focus
+  else
+    sum = 0
+    local steps = 48
+    local dz = (far - near) / steps
+    for i = 0, steps - 1 do
+      local depth = near + (i + 0.5) * dz
+      local D = p >= 1 and depth or F + (depth - F) * p
+      sum = sum + (D / F) ^ 2 * dz
+    end
+  end
+  return sum / (Field.Z_SPAN * self.spanX * self.spanY)
 end
 
 return Field

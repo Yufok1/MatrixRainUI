@@ -7,7 +7,7 @@ local Color, Auto, Inputs, Codec = ns.Color, ns.Auto, ns.Inputs, ns.Codec
 local Safe = ns.Safe
 local floor, max, min, sin, exp, abs = math.floor, math.max, math.min, math.sin, math.exp, math.abs
 
-local Rain = { panels = {}, byWindow = {}, visible = {}, nVisible = 0, live = {} }
+local Rain = { panels = {}, byWindow = {}, visible = {}, nVisible = 0, live = {}, pool = { n = 0, made = 0 } }
 ns.Rain = Rain
 
 -- Settings. Rain look values are the suite's own defaults.
@@ -37,6 +37,15 @@ Rain.DRIFT = { off = 0, gentle = 0.35, lively = 0.7, wild = 1 }
 -- work all open windows share per frame; past it the faintest far specks
 -- are left out first.
 Rain.ORBIT_WORK = 6000
+-- Every glyph copy is a texture the game draws each frame and moves while
+-- it is new, so the copies all open windows share are held near BUDGET:
+-- when many windows are open, the eye sees less far into the rain. The far
+-- layers are the smallest and dimmest and hold most of the copies, so they
+-- go first, fading out at the nearer distance as they do at the far one.
+Rain.BUDGET_DEFAULT = 10000
+Rain.BUDGET = Rain.BUDGET_DEFAULT
+Rain.NEAREST_FAR = 900     -- never closer than this (focus is at 500)
+Rain.FAR_STEP = 150        -- how far the distance moves per look while nothing opens or closes
 Rain.ORBIT_INTERVAL = 0
 Rain.COLORS = {
   { "#00ff41", "Original" }, { "#ff0000", "Red" }, { "#ff8000", "Orange" }, { "#ffff00", "Yellow" },
@@ -164,7 +173,7 @@ function Rain:afterLook()
       p:rebuild()
     end
   end
-  self.strength = max(0.1, min(1, (self:get("strength") or 100) / 100))
+  self.strength = max(0.2, min(1, (self:get("strength") or 100) / 100))
   self.auto.interval = self:get("autoInterval")
 end
 
@@ -361,6 +370,8 @@ function Rain:onWindowShown(p)
     self.nVisible = self.nVisible + 1
   end
   p.counts = Windows.blacken(p.window, p.frame)
+  p:measure()
+  self:fitFar(true)
   p:rebuild()
   p:setQuiet(p.counts.texts)
   self:soon()
@@ -374,6 +385,7 @@ function Rain:onWindowHidden(p)
     self.nVisible = self.nVisible - 1
   end
   p:clear()
+  self:fitFar(true)
   if self.nVisible <= 0 then
     self.nVisible = 0
     self:stopDriver()
@@ -390,8 +402,8 @@ function Rain:attach(window)
   p.frame.mruiOwn = true
   self.byWindow[window] = p
   self.panels[#self.panels + 1] = p
-  window:HookScript("OnShow", function() self:onWindowShown(p) end)
-  window:HookScript("OnHide", function() self:onWindowHidden(p) end)
+  window:HookScript("OnShow", function() self:guard(self.onWindowShown, self, p) end)
+  window:HookScript("OnHide", function() self:guard(self.onWindowHidden, self, p) end)
   if not self:get("enabled") then p.frame:Hide() end
   if window:IsVisible() then self:onWindowShown(p) end
 end
@@ -403,6 +415,48 @@ function Rain:discover()
   end
   self.pendingDiscover = false
   for _, window in ipairs(Windows.candidates()) do self:attach(window) end
+end
+
+-- How far the eye sees: as far as the original (Field.FAR) when the open
+-- windows' copies fit the budget, otherwise the farthest distance that fits.
+-- `jump` moves straight there (a window opened or closed); otherwise it
+-- moves a step at a time, so the far edge never jumps while you watch.
+function Rain:fitFar(jump)
+  local field = self.field
+  if not field then return end
+  local area = 0
+  for p in pairs(self.visible) do
+    local r = p.rect
+    if r[3] > r[1] and r[4] > r[2] then area = area + (r[3] - r[1]) * (r[4] - r[2]) end
+  end
+  local marks, newest, lives = 0, field.frame - 1, field.classLife
+  for age = 0, field:longest() - 1 do
+    if newest - age < 0 then break end
+    local s = field:slot(newest - age)
+    local cls = s.cls
+    for n = 1, s.n do if age < lives[cls[n]] then marks = marks + 1 end end
+  end
+  local p = self.perspective or 1
+  local function estimate(far) return area * marks * field:copiesPerPixel(far, p) end
+  local target = Field.FAR
+  if area > 0 and marks > 0 and estimate(Field.FAR) > self.BUDGET then
+    local lo, hi = self.NEAREST_FAR, Field.FAR
+    for _ = 1, 12 do
+      local mid = (lo + hi) / 2
+      if estimate(mid) > self.BUDGET then hi = mid else lo = mid end
+    end
+    target = floor(lo)
+  end
+  local far = self.far or Field.FAR
+  if not jump then
+    if target > far + self.FAR_STEP then target = far + self.FAR_STEP
+    elseif target < far - self.FAR_STEP then target = far - self.FAR_STEP end
+  end
+  if target < far then
+    for q in pairs(self.visible) do q:prune(target) end
+  end
+  self.far = target
+  self.estimate = estimate(target)
 end
 
 -- Clock (rain-animation-clock.js): whole steps of the step delay, at most
@@ -459,14 +513,21 @@ function Rain:onUpdate(elapsed)
   if self.clock >= delay then self.clock = self.clock % delay end
   local phase = self.clock / delay
   local newest = field.frame - 1
+  -- Each window is looked over again every RESCAN seconds, one window at a
+  -- time, so several open windows never all do it in the same frame.
   self.rescan = (self.rescan or 0) + elapsed
-  local rescan = self.rescan >= self.RESCAN
+  local rescan, one = false, nil
+  if self.rescan >= self.RESCAN / max(1, self.nVisible) then
+    self.rescan = 0
+    one = self:nextToRescan()
+  end
+  self.fitClock = (self.fitClock or 0) + elapsed
+  if self.fitClock >= self.RESCAN then self.fitClock = 0; self:fitFar(false) end
   if self.quick and self.quick > 0 then
     self.quick = self.quick - elapsed
     self.quickAt = (self.quickAt or 0) + elapsed
-    if self.quickAt >= 0.05 then rescan = true end
+    if self.quickAt >= 0.05 then rescan = true; self.quickAt = 0 end
   end
-  if rescan then self.rescan = 0; self.quickAt = 0 end
   local orbit = false
   if self.camera:moving() then
     local R = self.camera:advance(elapsed)
@@ -490,7 +551,7 @@ function Rain:onUpdate(elapsed)
       if p.backlogN > 0 then p:drainBacklog(newest); p:fade(newest, self.strength) end
       p:slide(newest, phase)
     end
-    if rescan then
+    if rescan or p == one then
       p.counts = Windows.blacken(p.window, p.frame)
       p:setQuiet(p.counts.texts)
     end
@@ -501,17 +562,38 @@ function Rain:onUpdate(elapsed)
   end
 end
 
+-- A fault in the rain must never hold the game up or pass unseen: every
+-- way the game calls into the rain (each frame, a window opening or
+-- closing, an event, a key) goes through guard. The first error stops the
+-- rain (the windows stay black) and says so once in chat.
+local trace = debugstack or function() return "" end
+local function traced(e) return tostring(e) .. "\n" .. trace(2) end
+function Rain:guard(fn, ...)
+  if self.failed then return end
+  local n, args = select("#", ...), { ... }
+  local ok, err = xpcall(function() return fn(unpack(args, 1, n)) end, traced)
+  if not ok then self:fail(err) end
+end
+
+-- The next open window to look over, in turn.
+function Rain:nextToRescan()
+  local panels, n = self.panels, #self.panels
+  local at = self.rescanAt or 0
+  for _ = 1, n do
+    at = at % n + 1
+    local p = panels[at]
+    if self.visible[p] then
+      self.rescanAt = at
+      return p
+    end
+  end
+  return nil
+end
+
 function Rain:startDriver()
   if not self.driver then
     self.driver = CreateFrame("Frame")
-    -- A fault in the rain must never hold the game up: the first error
-    -- stops the rain (the windows stay black) and says so once, instead of
-    -- failing again every frame.
-    local trace = debugstack or function() return "" end
-    self.driver:SetScript("OnUpdate", function(_, elapsed)
-      local ok, err = xpcall(function() self:onUpdate(elapsed) end, function(e) return tostring(e) .. "\n" .. trace(2) end)
-      if not ok then self:fail(err) end
-    end)
+    self.driver:SetScript("OnUpdate", function(_, elapsed) self:guard(self.onUpdate, self, elapsed) end)
   end
   if self.failed then return end
   self.clock = nil
@@ -531,6 +613,7 @@ Rain.TEXT_EVENTS = { "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_
   "MERCHANT_UPDATE", "TRAINER_SHOW", "TRAINER_UPDATE", "TABARD_CANSAVE_CHANGED", "PETITION_SHOW" }
 
 function Rain:fail(err)
+  if self.failed then return end
   self.failed = err
   if self.driver then self.driver:Hide() end
   for p in pairs(self.visible) do pcall(p.clear, p) end
@@ -609,7 +692,7 @@ end
 local USAGE = "/mrui on | off | auto on/off | cloud on/off | reactions on/off | palette <name> | color <name or #hex> | "
   .. "pattern <name> | chars <set> | flow single/counterflow/crossflow | direction <follow|down|up|left|right|toward|away> | "
   .. "reverse | view 3d/flat | camera <name> | speed/density/font/strength <number> | trails even/varied | fade stepped/smooth | "
-  .. "export | import <code> | steer | reset | probe | stats | text | art | leave"
+  .. "export | import <code> | steer | reset | probe | stats | budget <number> | text | art | leave"
 
 function Rain:slash(msg)
   local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
@@ -649,7 +732,7 @@ function Rain:slash(msg)
   elseif cmd == "camera" and pick(self.CAMERAS, word) then
     self:set("camera", pick(self.CAMERAS, word)); say("camera " .. self:get("camera"))
   elseif (cmd == "speed" or cmd == "density" or cmd == "strength") and num then
-    self:set(cmd, max(cmd == "strength" and 10 or 1, min(100, floor(num)))); say(("%s %d"):format(cmd, self:get(cmd)))
+    self:set(cmd, max(cmd == "strength" and 20 or 1, min(100, floor(num)))); say(("%s %d"):format(cmd, self:get(cmd)))
   elseif cmd == "font" and num then
     self:set("font", max(4, min(40, floor(num)))); say(("font %d"):format(self:get("font")))
   elseif cmd == "trails" and (word == "even" or word == "varied") then
@@ -669,6 +752,7 @@ function Rain:slash(msg)
       s.wanted, s.current, self:direction(), s.speed or 0, self.camera.mode))
   elseif cmd == "reset" then
     MatrixRainUIDB = {}
+    self.BUDGET = self.BUDGET_DEFAULT
     for k in pairs(self.live) do self.live[k] = nil end
     self:reload()
     say("settings reset")
@@ -716,11 +800,23 @@ function Rain:slash(msg)
       end
       say(name .. (on and " left as Blizzard draws it" or " gets the rain again"))
     end
+  elseif cmd == "budget" then
+    -- how many glyph copies all open windows share (lower is lighter on the game)
+    local n = tonumber(rest)
+    if n then
+      MatrixRainUIDB.budget = max(2000, min(40000, floor(n)))
+      self.BUDGET = MatrixRainUIDB.budget
+      self:fitFar(true)
+      for p in pairs(self.visible) do p:rebuild() end
+    end
+    say(("windows share %d glyph copies (2000 to 40000; /mrui budget <number>)"):format(self.BUDGET))
   elseif cmd == "stats" then
     local live = 0
     for p in pairs(self.visible) do live = live + p.live end
-    say(("%d glyph copies on screen, %d textures made, %.2f ms a frame, Auto %s"):format(live, Panel.stats(), self.cost or 0,
-      self.auto and self.auto.active and (self.auto.phase == "cloud" and "on (Cloud)" or "on") or "off"))
+    say(("%d glyph copies on screen in %d windows, %d textures made, %.2f ms a frame, seeing %d of %d deep, Auto %s%s"):format(live,
+      self.nVisible, Panel.stats(), self.cost or 0, self.far or Field.FAR, Field.FAR,
+      self.auto and self.auto.active and (self.auto.phase == "cloud" and "on (Cloud)" or "on") or "off",
+      self.failed and (", stopped after an error: " .. tostring(self.failed):match("^[^\n]*")) or ""))
   elseif cmd == "options" or cmd == "" then
     if ns.OpenOptions then ns.OpenOptions() end
     say(USAGE)
@@ -741,10 +837,13 @@ events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("UI_SCALE_CHANGED")
 events:RegisterEvent("DISPLAY_SIZE_CHANGED")
 for _, event in ipairs(Rain.TEXT_EVENTS) do pcall(events.RegisterEvent, events, event) end
-events:SetScript("OnEvent", function(_, event, arg1)
+local onEvent
+events:SetScript("OnEvent", function(_, event, arg1) Rain:guard(onEvent, event, arg1) end)
+function onEvent(event, arg1)
   if event == "ADDON_LOADED" and arg1 == ADDON then
     MatrixRainUIDB = MatrixRainUIDB or {}
   elseif event == "PLAYER_LOGIN" then
+    if type(MatrixRainUIDB.budget) == "number" then Rain.BUDGET = MatrixRainUIDB.budget end
     Rain:ensureField()
     Rain:pressed()
     Rain.inputs = Inputs.attach(Rain:inputHandler())
@@ -756,7 +855,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
       timer = timer + elapsed
       if timer >= Rain.DISCOVER then
         timer = 0
-        if Rain.pendingDiscover then Rain:discover() end
+        if Rain.pendingDiscover then Rain:guard(Rain.discover, Rain) end
       end
     end)
   elseif event == "ADDON_LOADED" then
@@ -771,7 +870,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
       for p in pairs(Rain.visible) do p:rebuild() end
     end
   end
-end)
+end
 
 SLASH_MATRIXRAINUI1 = "/mrui"
 SlashCmdList.MATRIXRAINUI = function(msg) Rain:slash(msg) end

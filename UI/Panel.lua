@@ -95,19 +95,21 @@ local function newTexture(c)
   return t
 end
 
--- One pool of spare textures per window. WoW never frees a texture, so a
--- cohort gives back what it no longer needs and the next one that grows
--- takes from here: a window holds about as many textures as it shows at
--- its busiest, not that many per cohort.
+-- One pool of spare textures shared by every window. WoW never frees a
+-- texture, so a cohort gives back what it no longer needs and the next one
+-- that grows, in any window, takes from here: the rain holds about as many
+-- textures as all open windows show at their busiest, not that many per
+-- window it has ever opened.
 local function take(self, c)
-  local n = self.npool
+  local pool = self.pool
+  local n = pool.n
   if n == 0 then
-    self.made = self.made + 1
+    pool.made = pool.made + 1
     return newTexture(c)
   end
-  local t = self.pool[n]
-  self.pool[n] = nil
-  self.npool = n - 1
+  local t = pool[n]
+  pool[n] = nil
+  pool.n = n - 1
   if t.owner ~= c then
     t:SetParent(c)
     t.owner = c
@@ -119,9 +121,10 @@ end
 local function give(self, t)
   if t:IsShown() then t:Hide() end
   t.vz, t.stamp, t.key, t.hidden = nil, nil, nil, true
-  local n = self.npool + 1
-  self.npool = n
-  self.pool[n] = t
+  local pool = self.pool
+  local n = pool.n + 1
+  pool.n = n
+  pool[n] = t
 end
 Panel.SLACK = 16           -- spare textures a camera cohort keeps for the next redraw
 
@@ -129,7 +132,7 @@ Panel.SLACK = 16           -- spare textures a camera cohort keeps for the next 
 -- rain: the shared state (field, color, strength, unitsPerPixel lookup)
 function Panel.new(rain, window)
   local self = setmetatable({ rain = rain, window = window, cohorts = {}, list = {}, live = 0, backlog = {}, backlogN = 0,
-    pool = {}, npool = 0, made = 0 }, Panel)
+    pool = rain.pool or { n = 0, made = 0 } }, Panel)
   local frame = CreateFrame("Frame", nil, window)
   frame:SetAllPoints(window)
   if frame.SetClipsChildren then frame:SetClipsChildren(true) end
@@ -299,11 +302,13 @@ end
 local cur, curC, curGlyph, curR, curG, curB, curDX, curDY, curDZ, curNewest, curA, curP
 local curF, curCX, curCY
 local function visit(px, py, size, depth, fade)
+  fade = floor(fade * curA * 64 + 0.5) / 64
+  if fade <= 0 then return end            -- too faint to show: no texture
   local c = curC
   local count = c.count + 1
   c.count = count
-  fade = floor(fade * curA * 64 + 0.5) / 64
   local t = place(cur, c, count, px, py, size, fade, curGlyph, curR, curG, curB)
+  t.depth = depth
   if curNewest then
     local scale = curF / Field.project(depth, curP)
     t.vx, t.vy, t.vz = (px - curCX) / scale, (py - curCY) / scale, depth
@@ -325,6 +330,7 @@ function Panel:fill(birth, newest)
   cur, curNewest = self, newest
   local view = self.view
   view[3] = self.rain.perspective or 1
+  view[4] = self.rain.far
   curF, curCX, curCY, curP = Field.FOCAL, view[1], view[2], view[3]
   local rect, shx, shy = self.rect, self.shx, self.shy
   local SX, SY, SZ, SG, SR, SGr, SB, SDX, SDY, SDZ, SF, SA, SC = s.x, s.y, s.z, s.glyph, s.r, s.g, s.b, s.dx, s.dy, s.dz, s.f, s.a, s.cls
@@ -352,6 +358,30 @@ function Panel:fill(birth, newest)
   end
   self.live = self.live + total
   return total
+end
+
+-- The eye now sees only as far as `far`: copies already drawn beyond it go
+-- back to the pool at once, so opening more windows never briefly costs
+-- what all of them would at full depth. (Camera views redraw every frame
+-- and need no pruning.)
+function Panel:prune(far)
+  for _, c in ipairs(self.list) do
+    if not c.byKey and c.n > 0 and #c.textures == c.n then
+      local list, keep = c.textures, 0
+      for i = 1, c.n do
+        local t = list[i]
+        if t.depth and t.depth >= far then
+          give(self, t)
+        else
+          keep = keep + 1
+          list[keep] = t
+        end
+      end
+      for i = keep + 1, c.n do list[i] = nil end
+      self.live = self.live - (c.n - keep)
+      c.n, c.used, c.count = keep, keep, keep
+    end
+  end
 end
 
 -- Slide the newest cohorts: drawn at location - delta * (1 - phase).
@@ -526,8 +556,9 @@ end
 -- every copy lands somewhere new each redraw. Glyphs stay upright and flat
 -- to the screen; depth changes only their position, font size and fade.
 -- Once `cap` work is reached, dimmer copies are left out of the redraw.
-local FADE_IN, FADE_OUT = Field.NEAR, Field.FAR - 300
-local function frustum(depth)
+local FADE_IN = Field.NEAR
+local function frustum(depth, far)
+  local FADE_OUT = far - 300
   if depth >= FADE_IN + 40 then
     if depth <= FADE_OUT then return 1 end
     local b = (depth - FADE_OUT) / 300
@@ -619,7 +650,7 @@ function Panel:orbit(newest, phase, R, cap)
   local tiles = self.tiles
   if not tiles then tiles = {}; self.tiles = tiles end
   local rect, view = self.rect, self.view
-  local F, cx0, cy0, font, NEAR, FAR = Field.FOCAL, view[1], view[2], field.font, Field.NEAR, Field.FAR
+  local F, cx0, cy0, font, NEAR, FAR = Field.FOCAL, view[1], view[2], field.font, Field.NEAR, self.rain.far or Field.FAR
   Camera.planes(field, rect, BOX, font, NEAR, FAR, planes, cx0, cy0)
   local grids = field:grid()
   local grid = grids
@@ -777,15 +808,16 @@ function Panel:orbit(newest, phase, R, cap)
                       if px + br * size >= rl and px + bl * size <= rr then
                         local py = cy0 + (R4 * x + R5 * y + R6 * z + oy) * scale
                         if py - bt * size <= rb and py - bb * size >= rt then
-                          local fade = frustum(vz)
-                          if level * fade * size >= light then
+                          local fade = frustum(vz, FAR)
+                          local alpha = floor(fade * s.a[n] * 64 + 0.5) / 64
+                          if alpha > 0 and level * fade * size >= light then
                             local c = cohorts[birth % ring][cls] or self:cohort(birth % ring, cls)
                             camReady(c)
                             c.birth = birth
                             local count = c.count + 1
                             c.count = count
                             local t = camTexture(self, c, n * 32768 + id)
-                            camPlace(self, c, t, px, py, size, floor(fade * s.a[n] * 64 + 0.5) / 64, s.glyph[n], s.r[n], s.g[n], s.b[n], stamp)
+                            camPlace(self, c, t, px, py, size, alpha, s.glyph[n], s.r[n], s.g[n], s.b[n], stamp)
                             c.spare[count] = t
                           end
                         end
