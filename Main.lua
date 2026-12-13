@@ -499,8 +499,16 @@ end
 function Rain:startDriver()
   if not self.driver then
     self.driver = CreateFrame("Frame")
-    self.driver:SetScript("OnUpdate", function(_, elapsed) self:onUpdate(elapsed) end)
+    -- A fault in the rain must never hold the game up: the first error
+    -- stops the rain (the windows stay black) and says so once, instead of
+    -- failing again every frame.
+    local trace = debugstack or function() return "" end
+    self.driver:SetScript("OnUpdate", function(_, elapsed)
+      local ok, err = xpcall(function() self:onUpdate(elapsed) end, function(e) return tostring(e) .. "\n" .. trace(2) end)
+      if not ok then self:fail(err) end
+    end)
   end
+  if self.failed then return end
   self.clock = nil
   Movement.reset()
   self.driver:Show()
@@ -516,6 +524,14 @@ end
 Rain.TEXT_EVENTS = { "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_GREETING", "QUEST_LOG_UPDATE",
   "GOSSIP_SHOW", "ITEM_TEXT_BEGIN", "ITEM_TEXT_READY", "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MERCHANT_SHOW",
   "MERCHANT_UPDATE", "TRAINER_SHOW", "TRAINER_UPDATE", "TABARD_CANSAVE_CHANGED", "PETITION_SHOW" }
+
+function Rain:fail(err)
+  self.failed = err
+  if self.driver then self.driver:Hide() end
+  for p in pairs(self.visible) do pcall(p.clear, p) end
+  say("the rain stopped after an error, so it can't hold up your game. Type /reload to start it again. Error: "
+    .. tostring(err):match("^[^\n]*"))
+end
 
 function Rain:stopDriver()
   if self.driver then self.driver:Hide() end

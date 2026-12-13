@@ -255,9 +255,15 @@ local function boot(opts)
   local portrait = win:CreateTexture(nil, "ARTWORK"); portrait:SetSize(60, 60); portrait:SetPoint("TOPLEFT", win, "TOPLEFT", -6, 6)
   local title = win:CreateFontString(nil, "OVERLAY")
   local ink = win:CreateFontString(nil, "ARTWORK"); ink._color = { 0.18, 0.12, 0.06, 1 }
-  local model = W.CreateFrame("PlayerModel", "CharacterModelFrame", win)
+  -- as on the Forever client: the model is a ModelScene and the race or
+  -- class art behind it is its own regions
+  local model = W.CreateFrame("ModelScene", "CharacterModelScene", win)
   model:SetSize(230, 320); model:SetPoint("TOPLEFT", win, "TOPLEFT", 70, -80)
-  local modelBg = model:CreateTexture(nil, "BACKGROUND"); modelBg:SetAllPoints(model)
+  local modelBg = model:CreateTexture("CharacterModelSceneBackgroundTopLeft", "BACKGROUND"); modelBg:SetAllPoints(model)
+  -- large art whose name happens to hold a kept word, and a real map inside a window
+  local wall = win:CreateTexture("CharacterFrameInsetGlowBackground", "BORDER"); wall:SetSize(300, 400); wall:SetPoint("TOPLEFT", win, "TOPLEFT", 40, -60)
+  local mapFrame = W.CreateFrame("Frame", "CharacterZoneMapFrame", win); mapFrame:SetSize(300, 300); mapFrame:SetPoint("TOPLEFT", win, "TOPLEFT", 40, -60)
+  local mapArt = mapFrame:CreateTexture(nil, "BACKGROUND"); mapArt:SetAllPoints(mapFrame)
   local slot = W.CreateFrame("ItemButton", "CharacterHeadSlot", win)
   slot:SetSize(37, 37); slot:SetPoint("TOPLEFT", win, "TOPLEFT", 20, -80)
   local icon = slot:CreateTexture(nil, "BACKGROUND"); icon:SetAllPoints(slot)
@@ -274,7 +280,7 @@ local function boot(opts)
   events:fire("ADDON_LOADED", "MatrixRainUI")
   events:fire("PLAYER_LOGIN")
   return W, ns, { win = win, bg = bg, art = art, portrait = portrait, title = title, ink = ink, modelBg = modelBg, icon = icon,
-    otherBg = otherBg, foreignBg = foreignBg, extra = extra }
+    otherBg = otherBg, foreignBg = foreignBg, extra = extra, wall = wall, mapArt = mapArt }
 end
 _G.BOOT = boot
 
@@ -290,6 +296,8 @@ test("client: background art goes black, controls and text stay", function()
   assert(f.bg._alpha == 0, "window background hidden")
   assert(f.art._alpha == 0, "large art hidden")
   assert(f.modelBg._alpha == 0, "backdrop behind the character hidden")
+  assert(f.wall._alpha == 0, "large art goes black whatever its name")
+  assert(f.mapArt._alpha == 1, "a map inside a window keeps its picture")
   assert(f.portrait._alpha == 1, "portrait kept")
   assert(f.icon._alpha == 1, "item slot kept")
   assert(f.otherBg._alpha == 1, "another addon's panel inside the window kept")
@@ -818,6 +826,65 @@ test("client: Auto starts when idle, lets go on input and glides back; Cloud onl
   assert(not R.auto.active, "auto off: " .. tostring(R:get("auto")))
 end)
 
+test("cloud: streams switched on while Cloud lets go start as rain, no error", function()
+  local f = Field.new({ width = 800, height = 450, seed = 3 })
+  f.stepSeconds = 0.035
+  f:setDensity(20)
+  for _ = 1, 20 do f:step() end
+  f:enterCloud()
+  for _ = 1, 30 do f:step() end
+  f:leaveCloud()
+  f:step()
+  f:setDensity(60)           -- Auto gliding density back while Cloud returns
+  for _ = 1, 200 do f:step() end
+  assert(not f:inCloud(), "Cloud finished")
+  -- and again with Cloud let go before it ever stepped
+  f:enterCloud(); f:leaveCloud()
+  for _ = 1, 10 do f:step() end
+  assert(not f:inCloud())
+end)
+
+test("client: moving at any moment of Cloud never errors", function()
+  for _, into in ipairs({ 0, 0.03, 0.9, 2.5, 4.9 }) do
+    local W, ns, f = boot()
+    f.win:Show()
+    local R = ns.Rain
+    R.auto.interval = 1
+    W.run(R:get("idleDelay") + 0.5, 30)
+    local t = 0
+    while R.auto.phase ~= "cloud" and t < 40 do W.run(1 / 30, 30); t = t + 1 / 30 end
+    assert(R.field:inCloud(), "in Cloud")
+    W.run(into, 30)
+    StrafeLeftStart(); W.speed = 7
+    W.run(6, 30)
+    assert(not R.failed, tostring(R.failed))
+    assert(not R.field:inCloud(), "Cloud let go")
+    StrafeLeftStop(); W.speed = 0
+  end
+end)
+
+test("client: an error in the rain stops it once instead of every frame", function()
+  local W, ns, f = boot()
+  local said = 0
+  local R = ns.Rain
+  local say = R.say
+  f.win:Show()
+  W.run(0.5, 30)
+  local real = R.onUpdate
+  local calls = 0
+  R.onUpdate = function() calls = calls + 1; error("boom") end
+  local oldPrint = _G.print
+  _G.print = function(msg) if tostring(msg):find("stopped after an error", 1, true) then said = said + 1 end end
+  W.run(1, 30)
+  _G.print = oldPrint
+  R.onUpdate = real
+  assert(calls == 1, "rain ran once more after the error: " .. calls)
+  assert(said == 1, "said once")
+  assert(R.failed and R.failed:find("boom"), "error kept")
+  for p in pairs(R.visible) do assert(p.live == 0, "glyphs cleared") end
+  assert(f.bg._alpha == 0, "window stays black")
+end)
+
 test("client: every on/off command turns its setting both ways", function()
   local W, ns = boot()
   for _, c in ipairs({ { "auto", "auto", "idle", "off" }, { "cloud", "cloud", true, false }, { "reactions", "reactions", true, false },
@@ -1053,7 +1120,7 @@ test("content: the flight map, maps, mission tables and scenes keep their art an
   assert(x.sceneArt._alpha == 1)
 end)
 
-test("content: icons, maps, models and selection marks inside a window stay; its backdrop goes", function()
+test("content: icons, maps and selection marks inside a window stay; its backdrop and the art behind models go", function()
   local W, ns, f = boot({ extra = contentWindows })
   local x = f.extra
   x.journal:Show()
@@ -1061,7 +1128,8 @@ test("content: icons, maps, models and selection marks inside a window stay; its
   assert(x.journalBg._alpha == 0, "backdrop hidden")
   assert(x.bigIcon._alpha == 1, "icon kept")
   assert(x.mapArt._alpha == 1, "map kept")
-  assert(x.sceneBg._alpha == 1, "model scene kept")
+  -- the art behind a model is a backdrop like any other (the model draws itself)
+  assert(x.sceneBg._alpha == 0, "backdrop behind a model goes black")
   assert(x.selected._alpha == 1, "selection mark kept")
   SlashCmdList.MATRIXRAINUI("art")
 end)

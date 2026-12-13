@@ -669,7 +669,9 @@ function Field:step()
     local i = active[k]
     local cr, cg, cb = inkOf(self, i)
     local life, cls = self.lifeOf[i] or Field.LIFE, self.clsOf[i] or 1
-    if cloud then
+    -- A stream switched on while Cloud is already letting go has no swirl
+    -- to come back from: it starts as plain rain.
+    if cloud and (cloud.heads[i] or not cloud.returning) then
       local x, y, z, dx, dy, dz = cloudMove(self, i)
       -- the newest glyph slides in from where the head last was
       stamp(i, x, y, z, PX[i], PY[i], PZ[i], cr, cg, cb, 1, life, cls)

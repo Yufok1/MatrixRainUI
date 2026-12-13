@@ -55,10 +55,13 @@ local function skipped(name)
 end
 Windows.skipped = skipped
 
--- Inside a window, art that carries information stays: icons, portraits,
--- maps, previews, swatches, highlights and anything that marks a selection.
--- Textures and frames with these words in their names are never hidden,
--- and frames with them (and models) keep all their art.
+-- Inside a window, small art that carries information stays: icons,
+-- portraits, swatches, highlights and anything that marks a selection.
+-- Textures with these words in their names stay when they are small next to
+-- the window (KEPT_SHARE); large art goes black whatever it is called, so a
+-- backdrop or wallpaper can never hide behind a name. A child frame with one
+-- of these words keeps its art only while it is small too; a map frame
+-- (Map in its name) keeps its picture at any size.
 Windows.KEEP = { "Icon", "Portrait", "Map", "Preview", "Swatch", "Highlight", "Selected", "Selection", "Glow", "Flash",
   "Emblem", "Spark", "Fill", "Arrow", "Branch", "Pin" }
 local function kept(name)
@@ -70,7 +73,29 @@ local function kept(name)
 end
 Windows.kept = kept
 -- Frame kinds whose whole picture is content.
-local CONTENT = { Minimap = true, ModelScene = true, CinematicModel = true, MovieFrame = true }
+-- Models are not among them: the model draws itself, and the race or class
+-- backdrop around it is wallpaper that goes black.
+local CONTENT = { Minimap = true, CinematicModel = true, MovieFrame = true }
+Windows.KEPT_SHARE = 0.25      -- a kept-name texture or frame below this share of the window stays;
+                               -- wallpaper covers more of a window than any mark or icon does
+
+local function share(region, area)
+  local w, h = region:GetWidth(), region:GetHeight()
+  if not (w and h) or area <= 0 then return nil end
+  return (w * h) / area
+end
+
+-- A child frame whose whole picture stays (its text is still made readable).
+local function pictureFrame(child, name, area)
+  if not name then return false end
+  if name:find("Map", 1, true) then return true end
+  if kept(name) then
+    local s = share(child, area)
+    return s ~= nil and s < Windows.KEPT_SHARE
+  end
+  return false
+end
+Windows.pictureFrame = pictureFrame
 
 -- Frames whose own art is the control itself: buttons, item slots, bars,
 -- sliders, edit boxes, scroll bars. Their textures are never touched.
@@ -246,15 +271,14 @@ end
 -- A texture is background art when it is large next to the window, or sits
 -- in the BACKGROUND layer and is more than a small badge.
 local function isBackground(tex, area)
-  if kept(tex:GetName()) then return false end
-  local w, h = tex:GetWidth(), tex:GetHeight()
-  if not (w and h) or area <= 0 then return false end
-  local share = (w * h) / area
+  local part = share(tex, area)
+  if not part then return false end
+  if part < Windows.KEPT_SHARE and kept(tex:GetName()) then return false end
   if tex.GetBlendMode and tex:GetBlendMode() == "ADD" then return false end   -- glows and highlights
   local layer = tex:GetDrawLayer()
-  if layer == "BACKGROUND" then return share >= 0.02 end
+  if layer == "BACKGROUND" then return part >= 0.02 end
   if layer == "HIGHLIGHT" or layer == "OVERLAY" then return false end
-  return share >= 0.10
+  return part >= 0.10
 end
 
 -- Background art is looked for six frames deep; text all the way down,
@@ -304,7 +328,8 @@ local function scan(frame, area, depth, own, counts, textOnly)
     if (name == nil or isBlizzard(name)) and not Windows.SKIP[name or ""] then
       -- inside a window, a map or other picture keeps its art; its text is still made readable
       local ckind = child:GetObjectType()
-      scan(child, area, depth + 1, own, counts, textOnly or CONTROL[ckind] or CONTENT[ckind] or kept(name) or (name and skipped(name)))
+      scan(child, area, depth + 1, own, counts, textOnly or CONTROL[ckind] or CONTENT[ckind] or pictureFrame(child, name, area)
+        or (name and skipped(name)))
     end
   end
 end

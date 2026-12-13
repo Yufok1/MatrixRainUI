@@ -1,4 +1,4 @@
-# What MatrixRainUI does to each window (0.3.0)
+# What MatrixRainUI does to each window (0.3.1)
 
 Rule: only decorative backdrop art goes black (parchment, stone, wood, the
 frame's backdrop and the race or class art behind a model). Anything you read
@@ -7,11 +7,18 @@ spell slots, buttons, tabs, bars, sliders, edit boxes, scroll bars, models,
 emblems, selection and highlight marks, talent branches and arrows. Dark
 parchment text is redrawn light with its hue kept.
 
-Kept by name anywhere: textures and frames whose names contain Icon, Portrait,
-Map, Preview, Swatch, Highlight, Selected, Selection, Glow, Flash, Emblem,
-Spark, Fill, Arrow, Branch or Pin. Kept by kind: buttons, item buttons,
-check buttons, status bars, sliders, edit boxes, scroll bars, cooldowns,
-color pickers, model scenes, cinematic models, the minimap.
+Large art always goes black, whatever it is called: anything covering a
+quarter of the window or more, and anything in the backdrop layer bigger than
+a small badge. That includes the race or class art behind the character
+model (0.2.2 and 0.3.0 wrongly kept it).
+
+Kept by name, while small (under a quarter of the window): textures and
+frames whose names contain Icon, Portrait, Map, Preview, Swatch, Highlight,
+Selected, Selection, Glow, Flash, Emblem, Spark, Fill, Arrow, Branch or Pin.
+Kept at any size: frames with Map in their name. Kept by kind: buttons, item
+buttons, check buttons, status bars, sliders, edit boxes, scroll bars,
+cooldowns, color pickers, cinematic models, the minimap. Models draw
+themselves and are never hidden; only the backdrop around them goes.
 
 ## Left completely alone (no rain, nothing touched)
 
@@ -64,6 +71,16 @@ Blizzard's bag windows with their own, so their bags get no rain.
 In game: `/mrui art` lists the art hidden in each open window, `/mrui text`
 lists any text still too dark, `/mrui leave` leaves the open windows as
 Blizzard draws them (again to undo).
+
+## Fixed in 0.3.1
+
+- The art behind your character on the character sheet (and behind any
+  model) goes black again, and so does any large art that only kept its
+  place because of a word in its name.
+- Moving while Cloud was letting go could make the rain fail every frame and
+  hang the game. Streams that switch on at that moment now start as plain
+  rain. If the rain ever hits an error again, it stops once, says so in chat,
+  and leaves the game alone; /reload starts it again.
 
 ## New in 0.3.0
 
