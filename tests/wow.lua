@@ -81,7 +81,7 @@ function Region:GetHeight() local _, b, _, t = self:rect(); return t - b end
 
 local Texture = setmetatable({}, { __index = Region })
 Texture.__index = Texture
-function Texture:SetTexture(path) count(); self._file = path end
+function Texture:SetTexture(path, wrapH, wrapV, filter) count(); self._file = path; self._filter = filter end
 function Texture:SetColorTexture(r, g, b, a) count(); self._file = nil; self._solid = { r, g, b, a } end
 function Texture:SetTexCoord(a, b, c, d) count(); local uv = self._uv or {}; self._uv = uv; uv[1], uv[2], uv[3], uv[4] = a, b, c, d end
 function Texture:SetVertexColor(r, g, b) count(); local c = self._color or {}; self._color = c; c[1], c[2], c[3] = r, g, b end
@@ -153,17 +153,23 @@ end
 function Frame:RegisterEvent(e) self.events[e] = true end
 function Frame:fire(event, ...) if self.events[event] and self.scripts.OnEvent then self.scripts.OnEvent(self, event, ...) end end
 
+W.named = {}
 function W.CreateFrame(kind, name, parent)
   count()
   local f = setmetatable({ kind = kind or "Frame", name = name, _parent = parent, _shown = true, _alpha = 1, regions = {}, scripts = {}, events = {},
     _level = parent and (parent._level or 0) + 1 or 0 }, Frame)
   W.frames[#W.frames + 1] = f
-  if name then _G[name] = f end
+  if name then _G[name] = f; W.named[name] = true end
   return f
 end
 
 -- Install the stand-in as globals.
 function W.install()
+  -- every test starts clean: no frames or stand-ins left over from the last one
+  for name in pairs(_G.__wowNamed or {}) do _G[name] = nil end
+  _G.JumpOrAscendStart, _G.UseAction = nil, nil
+  W.named = {}
+  _G.__wowNamed = W.named
   W.UIParent = W.CreateFrame("Frame", "UIParent")
   W.UIParent._box = { 0, 0, 768 * W.screenW / W.screenH, 768 }
   _G.CreateFrame = W.CreateFrame

@@ -1,4 +1,5 @@
-Noto Sans Mono CJK JP (the katakana in Media/rain*.tga, rendered from Matrix Rain Omni's glyph atlas)
+Noto Sans JP (the katakana in Media/rain*.tga), rendered from @fontsource/noto-sans-jp,
+files/noto-sans-jp-japanese-400-normal.woff
 Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
 Source is a trademark of Adobe in the United States and/or other countries.
 

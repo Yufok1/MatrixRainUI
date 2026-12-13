@@ -3,37 +3,92 @@
 Matrix Rain Omni's rain, in Lua, on black behind Blizzard's menus and windows
 in WoW: Forever (Interface 16001). Its own addon; Goblin Eye is untouched.
 
-- The rain follows Matrix Rain Omni (Yufok1/Matrix-Rain-HTML-Background,
-  commit 9b00bc8) in its default view: 10 px columns, half on, 35 ms steps,
-  40-step trails that never move, the same stepped fade, the same 3D lattice
-  and depth sizes. Size changes only by font size; nothing warps or ripples.
-- Moving steers it on straight axes only: forward = toward you, back = away,
-  strafe or turn = left/right, standing still = down.
+## The rain
+
+It follows Matrix Rain Omni (Yufok1/Matrix-Rain-HTML-Background, commit
+9b00bc8) detail for detail: glyphs stamped where the head passes and never
+moved, the same stepped or smooth fade, the same 3D lattice and depth sizes.
+Size changes only by font size; nothing warps, ripples or stretches, and the
+rain only ever runs on straight axes.
+
+- **Flow:** Single, Counterflow or Crossflow, with the suite's detours and
+  rank stagger, plus Reverse.
+- **Characters:** katakana, matrix, binary, hex, symbols or your own.
+- **Color:** one color, or a palette (default, neon, prism, pastel,
+  hyperneon, aurora, bassstorm, crystal, vaporwave, inferno, zen) with the
+  golden-ratio birth color and color drift.
+- **Pattern:** classic, rainbow, pentad, chaos or harmonic.
+- **Trails:** even or varied lengths, stepped or smooth fade.
+- **Speed, density and font size.**
+- **View and camera:** 3D or flat; camera Fixed, Corkscrew, Gyroscope or
+  Showcase. The rain stays put and the camera turns around it; glyphs stay
+  upright and pixel-sharp.
+- **Share codes:** `/mrui export` gives a code, `/mrui import <code>` loads
+  one, including the suite's own MR17 codes.
+
+## It plays along
+
+- **Movement steers it:** forward = toward you, back = away, strafe left =
+  sweeps right, strafe right = sweeps left. Turning while you run keeps it
+  coming toward you; turning on the spot sweeps it sideways. Standing still
+  lets it fall.
+- **Presses react:** a jump sends bright heads up, an action or hotkey
+  flashes its own color and turns the hue a little, casting speeds the rain.
+- **Auto when idle:** leave the game alone with a window open and Auto
+  changes the look the way the suite's Auto does, with Cloud if you keep it
+  on. Any input hands the rain back to you and your own settings glide back.
+
+## The windows
+
 - Each Blizzard window's decorative backdrop art is hidden and painted black;
   buttons, slots, icons, portraits, maps, models, text and tooltips stay as
   they are. Windows whose picture is the content (the flight master's map,
   maps, barber shop, cut scenes, anything screen-sized) are left completely
   alone. WINDOWS.md lists every window: what goes black, what stays, why.
-  Other addons' windows are left alone. Windows that load during combat get
-  their rain once combat ends.
+- Other addons' windows are left alone. Bag addons (Bagnon, AdiBags,
+  ArkInventory, Baganator, BetterBags) replace Blizzard's bags with their own
+  window, so the bags get rain only with those turned off.
 - Text stays readable on black: anything Blizzard draws in dark parchment
   ink (quest text, gossip options, books, mail, merchants, trainers) is
-  redrawn light with its hue kept and a black shadow, the moment Blizzard
-  sets it. Behind text the rain dims to 22% so the words stand clear.
-- Camera: Fixed (default), Corkscrew, Gyroscope or Showcase, Matrix Rain
-  Omni's own paths. The rain stays put and the camera turns around it; glyphs
-  stay upright and flat to the screen. While it turns, every glyph moves every
-  frame, so the faintest far specks are left out to keep the cost down.
+  redrawn light with its hue kept and a black shadow. Behind text the rain
+  dims to 22% so the words stand clear.
+- Windows that load during combat get their rain once combat ends.
 
-Options > AddOns > MatrixRainUI, or `/mrui on | off | strength 10-100 |
-color <name> | camera fixed/corkscrew/gyroscope/showcase | reset | probe | stats | text | art | leave`
-(`text` lists each open window's text and anything still too dark, `art` the
-art hidden in each open window, `leave` leaves the open windows as Blizzard
-draws them; again to undo, or `/mrui leave <WindowName>`).
+## What did not come over
+
+- Audio-driven features: WoW gives addons no sound to listen to.
+- The suite's glow, contrast and the morph tween between looks; chaos's
+  jitter and harmonic's wave, which would move glyphs off their straight
+  lines.
+- Weather: rain in the game world is not something an addon can draw over.
+
+## Settings
+
+Options > AddOns > MatrixRainUI has every setting, grouped, with Reset.
+Or `/mrui`:
+
+`on | off | auto on/off | cloud on/off | reactions on/off | palette <name> |
+color <name or #hex> | pattern <name> | chars <set> | custom <text> |
+flow single/counterflow/crossflow | direction follow/down/up/left/right/toward/away |
+reverse | view 3d/flat | camera fixed/corkscrew/gyroscope/showcase |
+speed/density/font/strength <number> | trails even/varied | fade stepped/smooth |
+export | import <code> | reset`
+
+Checks: `probe` and `stats` (cost), `text` (each open window's text and
+anything still too dark), `art` (art hidden in each open window), `leave`
+(leave the open windows as Blizzard draws them; again to undo, or
+`/mrui leave <WindowName>`), `steer` (print each movement key as it lands).
+
+## Building and testing
 
 Tests: `lua5.1 tests/run.lua` (needs node for the camera check).
-Glyph textures: `python3 -I tools/build_atlas.py <Matrix Rain Omni repo> .`
+Cost: `lua5.1 tools/cost.lua [camera]`.
+Glyph textures: `python3 -I tools/build_atlas.py <addon dir> <noto woff> <jetbrains woff>`
+(the fontsource npm packages' 400 weight woff files).
 
-Licenses: MIT (LICENSE). Glyphs from Noto Sans Mono CJK JP under the SIL Open
-Font License 1.1 (LICENSES/Noto-OFL.txt). The glyph coverage math follows
-Rezmason/matrix, MIT (LICENSES/Rezmason-MIT.txt).
+## Licenses
+
+MIT (LICENSE). Katakana glyphs from Noto Sans JP and Latin glyphs from
+JetBrains Mono, both under the SIL Open Font License 1.1
+(LICENSES/Noto-OFL.txt, LICENSES/JetBrainsMono-OFL.txt). The glyph coverage
+math follows Rezmason/matrix, MIT (LICENSES/Rezmason-MIT.txt).

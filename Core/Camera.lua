@@ -71,10 +71,12 @@ end
 -- is on screen when plane[p] . v + plane[p].d >= 0 for all six planes
 -- (left, right, top, bottom, near, far): the same test as the per-glyph one,
 -- written so whole blocks of space can be tested at once.
-function Camera.planes(field, rect, box, font, near, far, out)
+-- cx, cy: the window's view center (field pixels), the field's by default.
+function Camera.planes(field, rect, box, font, near, far, out, cx, cy)
   out = out or { {}, {}, {}, {}, {}, {} }
   local F = 500
-  local l, t, r, b = rect[1] - field.cx, rect[2] - field.cy, rect[3] - field.cx, rect[4] - field.cy
+  cx, cy = cx or field.cx, cy or field.cy
+  local l, t, r, b = rect[1] - cx, rect[2] - cy, rect[3] - cx, rect[4] - cy
   local function set(p, a, bb, c, d) p[1], p[2], p[3], p.d = a, bb, c, d end
   set(out[1], F, 0, -l, box[3] * font * F)     -- right edge of glyph >= left
   set(out[2], -F, 0, r, -box[1] * font * F)    -- left edge of glyph <= right
@@ -88,7 +90,11 @@ end
 -- The lattice cells whose box meets the view, each with its view-space
 -- shift (R * offset) in o[1..3] and its cell indices in o[4..6]. Same idea
 -- as rain-camera.js prepareView, on the window's own part of the screen.
-function Camera.tiles(R, field, planes, near, far, out)
+-- shx, shy: how far the window's view center is from the field's; every
+-- cell is moved back by that much, so glyphs at the focal depth keep their
+-- screen place.
+function Camera.tiles(R, field, planes, near, far, out, shx, shy)
+  shx, shy = shx or 0, shy or 0
   local F = 500
   local sx, sy, sz = field.spanX, field.spanY, 500
   local zMin = 500 / 8
@@ -116,15 +122,15 @@ function Camera.tiles(R, field, planes, near, far, out)
   end
   out.minx, out.miny, out.minz, out.maxx, out.maxy, out.maxz = minx, miny, minz, maxx, maxy, maxz
   local bz = zMin + sz / 2
-  local x0, x1 = ceil((minx - sx / 2) / sx), floor((maxx + sx / 2) / sx)
-  local y0, y1 = ceil((miny - sy / 2) / sy), floor((maxy + sy / 2) / sy)
+  local x0, x1 = ceil((minx + shx - sx / 2) / sx), floor((maxx + shx + sx / 2) / sx)
+  local y0, y1 = ceil((miny + shy - sy / 2) / sy), floor((maxy + shy + sy / 2) / sy)
   local z0, z1 = ceil((minz - bz - sz / 2) / sz), floor((maxz - bz + sz / 2) / sz)
   local hx, hy, hz = sx / 2, sy / 2, sz / 2
   local n = 0
   for ix = x0, x1 do
     for iy = y0, y1 do
       for iz = z0, z1 do
-        local ox, oy, oz = ix * sx, iy * sy, iz * sz
+        local ox, oy, oz = ix * sx - shx, iy * sy - shy, iz * sz
         local cz = bz + oz - F
         local vx = R[1] * ox + R[2] * oy + R[3] * cz
         local vy = R[4] * ox + R[5] * oy + R[6] * cz

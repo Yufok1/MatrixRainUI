@@ -1,4 +1,4 @@
-# What MatrixRainUI does to each window (0.2.2)
+# What MatrixRainUI does to each window (0.3.0)
 
 Rule: only decorative backdrop art goes black (parchment, stone, wood, the
 frame's backdrop and the race or class art behind a model). Anything you read
@@ -64,3 +64,20 @@ Blizzard's bag windows with their own, so their bags get no rain.
 In game: `/mrui art` lists the art hidden in each open window, `/mrui text`
 lists any text still too dark, `/mrui leave` leaves the open windows as
 Blizzard draws them (again to undo).
+
+## New in 0.3.0
+
+The window list and what goes black are the same as 0.2.2. 0.3.0 adds two
+surfaces of its own, both inside windows above:
+
+- **MatrixRainUI's options page** sits in Blizzard's Settings window, which
+  gets rain behind it like any dialog. Every checkbox, slider, dropdown and
+  label on the page is a control and stays as it is.
+- **The share-code box** (`/mrui export`, `/mrui import`, or the Share
+  buttons) is a Blizzard StaticPopup: its backdrop goes black, the text box
+  and buttons stay, and the code is white text, so it reads on black.
+
+Nothing in 0.3.0 hides more art than 0.2.2. The new reactions only listen
+(hooks that run after Blizzard's own movement, jump and action calls, a
+spell-cast event, and a key listener that passes every key on), so no
+window, button or key binding changes.

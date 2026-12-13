@@ -1,97 +1,92 @@
-"""Build MatrixRainUI's glyph textures from Matrix Rain Omni's own MSDF atlas.
+"""Build MatrixRainUI's glyph textures from the fonts Matrix Rain Omni's atlas
+was made from: Noto Sans CJK JP for katakana (Noto Sans Mono CJK JP has the
+same katakana outlines) and JetBrains Mono for ASCII.
 
-Each level of detail is drawn exactly as the reference WebGL shader draws a
-glyph at that size (rain-camera-gpu.js): median of the three distance
-channels, coverage = clamp(scale*(median-.5)+.5) with
-scale = max(.5*dot(pxRange/atlasSize, 1/fwidth(uv)), 1), sampled at pixel
-centres inside the glyph's plane box only. WoW then picks the level closest
-to a copy's on-screen size and lets bilinear filtering do the rest.
+Every level of detail is a whole pixel size, rendered by FreeType with
+pixel-fitting (auto-hinting), so stems and bars land on whole pixels and read
+sharp, the way a game's own text does. Each glyph's baseline origin sits on a
+whole pixel of its cell (ox, oy in Core/Glyphs.lua), and the addon puts that
+pixel on a whole screen pixel and samples the texture without filtering, so
+a glyph shows exactly the pixels rendered here.
 
-Output: Media/rain<em>.tga (white, coverage in alpha) and Core/Glyphs.lua.
-usage: python3 -I tools/build_atlas.py <reference repo> <addon dir>
+Fonts: the woff files of the npm packages @fontsource/noto-sans-jp
+(files/noto-sans-jp-japanese-400-normal.woff) and @fontsource/jetbrains-mono
+(files/jetbrains-mono-latin-400-normal.woff), both SIL OFL 1.1.
+
+Output: Media/rain<em>.tga and Media/ascii<em>.tga (white, coverage in
+alpha) and Core/Glyphs.lua.
+usage: python3 -I tools/build_atlas.py <addon dir> <noto woff> <jetbrains woff>
 """
-import json, os, sys
+import os, sys
 import numpy as np
 from PIL import Image
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import raster
 
-REPO, OUT = sys.argv[1], sys.argv[2]
+OUT, NOTO, JB = sys.argv[1], sys.argv[2], sys.argv[3]
 KATAKANA = 'アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲンガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポ'
 assert len(KATAKANA) == 71
+ASCII = ''.join(chr(c) for c in range(33, 127))   # printable, JetBrains Mono
+PAGES = [('rain', KATAKANA), ('ascii', ASCII)]
 CELL_L, CELL_R, CELL_T, CELL_B = -0.25, 1.25, 1.05, -0.45   # em box of every cell
-# One texture per whole pixel size up to 24 px, so small glyphs are drawn
-# pixel for pixel as the shader draws them; coarser steps above that.
-EMS = list(range(3, 25)) + [26, 28, 30, 32, 36, 40, 44, 48, 56, 64]
+# One texture per whole pixel size up to 32 px, each pixel-fitted; coarser
+# steps above that, where WoW scales the next size up down a little.
+EMS = list(range(3, 33)) + [36, 40, 44, 48, 56, 64]
 def pow2(n):
     p = 1
     while p < n: p *= 2
     return p
-LODS = []
-for em in EMS:
-    cell = -(-em * 3 // 2)   # ceil(1.5 em)
-    # columns that fit the 71 cells in the smallest power-of-two texture
+def layout(count, cell):
+    # columns that fit the cells in the smallest power-of-two texture
     best = None
-    for cols in range(1, 72):
-        rows = -(-71 // cols)
+    for cols in range(1, count + 1):
+        rows = -(-count // cols)
         w, h = pow2(cols * cell), pow2(rows * cell)
         if best is None or w * h < best[0] or (w * h == best[0] and abs(w - h) < abs(best[1] - best[2])):
             best = (w * h, w, h, cols)
-    LODS.append((em, cell, best[1], best[2], best[3]))
-
-meta = json.load(open(os.path.join(REPO, 'assets/rain-font-msdf.json')))
-AW, AH, PXR, ATLAS_EM = meta['atlas']['width'], meta['atlas']['height'], meta['atlas']['distanceRange'], meta['atlas']['size']
-msdf = np.asarray(Image.open(os.path.join(REPO, 'assets/rain-font-msdf.png')).convert('RGB'), dtype=np.float64) / 255.0
-found = {}
-for v in meta['variants']:
-    for g in v['glyphs']:
-        if g.get('atlasBounds'):
-            found.setdefault(g['unicode'], g)
-
-def median_at(u, v):
-    u = np.clip(u - 0.5, 0, AW - 1.001); v = np.clip(v - 0.5, 0, AH - 1.001)
-    x0 = np.floor(u).astype(int); y0 = np.floor(v).astype(int)
-    fx = (u - x0)[..., None]; fy = (v - y0)[..., None]
-    c = (msdf[y0, x0] * (1 - fx) * (1 - fy) + msdf[y0, x0 + 1] * fx * (1 - fy)
-         + msdf[y0 + 1, x0] * (1 - fx) * fy + msdf[y0 + 1, x0 + 1] * fx * fy)
-    return np.maximum(np.minimum(c[..., 0], c[..., 1]), np.minimum(np.maximum(c[..., 0], c[..., 1]), c[..., 2]))
-
-for ch in KATAKANA:
-    p = found[ord(ch)]['planeBounds']
-    assert CELL_L <= p['left'] and p['right'] <= CELL_R and CELL_B <= p['bottom'] and p['top'] <= CELL_T, ch
+    return best[1], best[2], best[3]
+LODS = []
+# baseline origin of every glyph inside its cell, on a whole pixel
+ORIGIN = {em: (int(np.floor(-CELL_L * em + 0.5)), int(np.floor(CELL_T * em + 0.5))) for em in EMS}
+for em in EMS:
+    cell = -(-em * 3 // 2)   # ceil(1.5 em)
+    LODS.append((em, cell, [layout(len(chars), cell) for _, chars in PAGES]))
 
 os.makedirs(os.path.join(OUT, 'Media'), exist_ok=True)
 for f in os.listdir(os.path.join(OUT, 'Media')):
-    if f.startswith('rain') and f.endswith('.tga'):
+    if (f.startswith('rain') or f.startswith('ascii')) and f.endswith('.tga'):
         os.remove(os.path.join(OUT, 'Media', f))
-for em, cell, tw, th, COLS in LODS:
-    rows = (len(KATAKANA) + COLS - 1) // COLS
+for (em, cell, pages), (name, CHARS) in [(l, p) for l in LODS for p in PAGES]:
+  tw, th, COLS = pages[[p[0] for p in PAGES].index(name)]
+  if True:
+    rows = (len(CHARS) + COLS - 1) // COLS
     assert COLS * cell <= tw and rows * cell <= th
     alpha = np.zeros((th, tw), np.float64)
-    scale = max(0.5 * 2 * PXR * em / ATLAS_EM, 1.0)
-    for n, ch in enumerate(KATAKANA):
-        g = found[ord(ch)]; a, p = g['atlasBounds'], g['planeBounds']
+    font = NOTO if name == 'rain' else JB
+    gx, gy = ORIGIN[em]
+    for n, ch in enumerate(CHARS):
         ox, oy = (n % COLS) * cell, (n // COLS) * cell
-        ex = CELL_L + (np.arange(cell) + 0.5) / em          # em x of pixel centres
-        ey = CELL_T - (np.arange(cell) + 0.5) / em          # em y (up) of pixel centres
-        fx = (ex - p['left']) / (p['right'] - p['left'])
-        fy = (p['top'] - ey) / (p['top'] - p['bottom'])
-        inside = np.outer((fy >= 0) & (fy <= 1), (fx >= 0) & (fx <= 1))
-        U = a['left'] + fx * (a['right'] - a['left'])
-        V = (AH - a['top']) + fy * (a['top'] - a['bottom'])
-        uu, vv = np.meshgrid(U, V)
-        cov = np.clip(scale * (median_at(uu, vv) - 0.5) + 0.5, 0, 1) * inside
+        cov, clipped = raster.glyph(font, ch, em, cell, gx, gy, 'auto')
+        # below 6 px a hinted dakuten can poke a pixel past the cell; it is cut
+        assert em < 6 or not clipped, (ch, em)
         alpha[oy:oy + cell, ox:ox + cell] = cov
     img = np.zeros((th, tw, 4), np.uint8)
     img[..., :3] = 255
     img[..., 3] = np.uint8(np.round(alpha * 255))
-    Image.fromarray(img, 'RGBA').save(os.path.join(OUT, 'Media', 'rain%d.tga' % em), compression=None)
+    Image.fromarray(img, 'RGBA').save(os.path.join(OUT, 'Media', '%s%d.tga' % (name, em)), compression=None)
 
 
-lines = ['-- Generated by tools/build_atlas.py from Matrix Rain Omni\'s rain-font-msdf atlas. Do not edit.',
+lines = ['-- Generated by tools/build_atlas.py from Noto Sans CJK JP and JetBrains Mono. Do not edit.',
          'local _, ns = ...', 'ns = ns or {}', 'ns.Glyphs = {',
-         '  count = %d,' % len(KATAKANA),
+         '  count = %d,' % sum(len(c) for _, c in PAGES),
+         '  -- glyph n: page 1 holds katakana 1-71, page 2 printable ASCII 72-165',
+         '  pages = { %s },' % ', '.join('{ first = %d, count = %d }' % (1 + sum(len(c) for _, c in PAGES[:i]), len(c)) for i, (_, c) in enumerate(PAGES)),
+         '  chars = { %s },' % ', '.join('"%s"' % (ch.replace('\\', '\\\\').replace('"', '\\"')) for _, c in PAGES for ch in c),
          '  box = { %.2f, %.2f, %.2f, %.2f }, -- cell in em: left, top, right, bottom (y up)' % (CELL_L, CELL_T, CELL_R, CELL_B),
          '  lods = {']
-for em, cell, tw, th, cols in LODS:
-    lines.append('    { em = %d, cell = %d, columns = %d, width = %d, height = %d, file = "Interface\\\\AddOns\\\\MatrixRainUI\\\\Media\\\\rain%d" },' % (em, cell, cols, tw, th, em))
+for em, cell, pages in LODS:
+    parts = ', '.join('{ columns = %d, width = %d, height = %d, file = "Interface\\\\AddOns\\\\MatrixRainUI\\\\Media\\\\%s%d" }' % (cols, tw, th, name, em)
+                      for (tw, th, cols), (name, _) in zip(pages, PAGES))
+    lines.append('    { em = %d, cell = %d, ox = %d, oy = %d, pages = { %s } },' % (em, cell, ORIGIN[em][0], ORIGIN[em][1], parts))
 lines += ['  },', '}', 'return ns.Glyphs', '']
 open(os.path.join(OUT, 'Core', 'Glyphs.lua'), 'w').write('\n'.join(lines))

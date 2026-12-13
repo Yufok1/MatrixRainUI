@@ -38,16 +38,24 @@ end
 local FLOW = { forward = "toward", back = "away", left = "right", right = "left", turnleft = "right", turnright = "left",
   mouseturnleft = "right", mouseturnright = "left" }
 
--- The most recently pressed movement wins; with nothing pressed but the
--- character still moving (autorun, click to move, a taxi), the rain comes
--- toward you.
+-- Movement keys come first: the most recently pressed of forward, back and
+-- the strafes wins, so turning (keys or mouse) while running never pulls
+-- the rain sideways. Turns count only while no movement key is held. With
+-- nothing pressed but the character still moving (autorun, click to move,
+-- a taxi), the rain comes toward you.
+local MOVE = { forward = true, back = true, left = true, right = true }
 function Steering:want()
-  local best, latest = nil, -1
+  local best, latest, turn, turnAt = nil, -1, nil, -1
   for key, order in pairs(self.keys) do
-    if FLOW[key] and order > latest then best, latest = key, order end
+    if MOVE[key] then
+      if order > latest then best, latest = key, order end
+    elseif FLOW[key] and order > turnAt then
+      turn, turnAt = key, order
+    end
   end
   if best then return FLOW[best] end
   if self.speed > 0.1 then return "toward" end
+  if turn then return FLOW[turn] end
   return "down"
 end
 

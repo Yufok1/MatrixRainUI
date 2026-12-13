@@ -3,32 +3,62 @@ local ADDON, ns = ...
 ns = ns or {}
 
 local Field, Steering, Panel, Windows, Movement, Camera = ns.Field, ns.Steering, ns.Panel, ns.Windows, ns.Movement, ns.Camera
+local Color, Auto, Inputs, Codec = ns.Color, ns.Auto, ns.Inputs, ns.Codec
+local floor, max, min, sin, exp, abs = math.floor, math.max, math.min, math.sin, math.exp, math.abs
 
-local Rain = { panels = {}, byWindow = {}, visible = {}, nVisible = 0 }
+local Rain = { panels = {}, byWindow = {}, visible = {}, nVisible = 0, live = {} }
 ns.Rain = Rain
 
-Rain.DEFAULTS = { enabled = true, color = "#00ff41", strength = 100, camera = "fixed" }
--- Matrix Rain Omni's viewpoints. Fixed is its default.
+-- Settings. Rain look values are the suite's own defaults.
+Rain.DEFAULTS = {
+  enabled = true, strength = 100,
+  palette = "single", color = "#00ff41", drift = "gentle", hueShift = 0,
+  pattern = "classic", chars = "katakana", custom = "",
+  flow = "single", direction = "follow", reverse = false,
+  speed = 66, density = 50, font = 10,
+  trails = "even", tmin = 12, tmax = 100, fade = "stepped", smoothHeads = true,
+  camera = "fixed", view = "3d",
+  auto = "idle", autoInterval = 12, cloud = true, idleDelay = 8,
+  reactions = true,
+}
+-- What Auto may change on the live look (never the saved settings).
+Rain.LOOK = { "direction", "flow", "camera", "view", "palette", "hueShift", "speed", "density", "font", "chars", "pattern",
+  "fade", "trails", "tmin", "tmax", "reverse" }
+
 Rain.CAMERAS = { { "fixed", "Fixed" }, { "corkscrew", "Corkscrew" }, { "gyroscope", "Gyroscope" }, { "showcase", "Showcase" } }
+Rain.DIRECTIONS = { { "follow", "Follow my movement" }, { "down", "Down" }, { "up", "Up" }, { "left", "Left" }, { "right", "Right" },
+  { "toward", "Toward me" }, { "away", "Away" } }
+Rain.CHARSETS = { { "katakana", "Katakana" }, { "matrix", "Matrix" }, { "binary", "Binary" }, { "hex", "Hex" }, { "symbols", "Symbols" },
+  { "custom", "Custom" } }
+Rain.DRIFTS = { { "off", "Off" }, { "gentle", "Gentle" }, { "lively", "Lively" }, { "wild", "Wild" } }
+Rain.DRIFT = { off = 0, gentle = 0.35, lively = 0.7, wild = 1 }
 -- While the camera turns every glyph moves every frame. This is how much
--- work all open windows share per frame (marks looked at + 3 per glyph
--- drawn); past it the faintest far specks are left out first.
+-- work all open windows share per frame; past it the faintest far specks
+-- are left out first.
 Rain.ORBIT_WORK = 6000
-Rain.ORBIT_INTERVAL = 0       -- seconds between camera redraws (0 = every frame)
--- The colors Matrix Rain Omni offers: its default and its seven swatches.
+Rain.ORBIT_INTERVAL = 0
 Rain.COLORS = {
   { "#00ff41", "Original" }, { "#ff0000", "Red" }, { "#ff8000", "Orange" }, { "#ffff00", "Yellow" },
   { "#00ff00", "Bright green" }, { "#0080ff", "Blue" }, { "#8000ff", "Purple" }, { "#ff0080", "Pink" },
 }
-Rain.WARM_STEPS = 60          -- steps run at once the first time, so the rain is already falling
-Rain.MAX_CATCHUP = 4          -- as the reference clock
+Rain.WARM_STEPS = 60
+Rain.MAX_CATCHUP = 4
 Rain.GAP_RESET = 0.25
-Rain.RESCAN = 0.5             -- seconds between background checks on open windows
-Rain.DISCOVER = 2             -- seconds between looks for newly loaded windows
+Rain.RESCAN = 0.5
+Rain.DISCOVER = 2
+-- Reactions to the player's own presses.
+Rain.NUDGE = 18            -- degrees an action turns the hue, fading over NUDGE_TIME
+Rain.NUDGE_TIME = 1.5
+Rain.SURGE = 1.35          -- step speed while a spell is being sent, fading over SURGE_TIME
+Rain.SURGE_TIME = 0.8
+Rain.DEDUPE = 0.05         -- one press reaches us by hook and by key: count it once
 
 local function say(msg) print("|cff00ff41MatrixRainUI|r: " .. msg) end
 Rain.say = say
 
+local function now() return GetTime and GetTime() or 0 end
+
+-- Saved setting.
 function Rain:get(key)
   local db = MatrixRainUIDB
   local v = db and db[key]
@@ -36,10 +66,18 @@ function Rain:get(key)
   return v
 end
 
+-- The look on screen: Auto's live value if it has one, else the setting.
+function Rain:value(key)
+  local v = self.live[key]
+  if v ~= nil then return v end
+  return self:get(key)
+end
+
 function Rain:set(key, value)
   MatrixRainUIDB = MatrixRainUIDB or {}
   MatrixRainUIDB[key] = value
-  self:apply()
+  self.live[key] = nil
+  if key == "enabled" then self:apply() else self:applyKey(key, false); self:afterLook() end
 end
 
 -- Field size: screen pixels, counted the way a browser counts them on a
@@ -54,42 +92,235 @@ function Rain:screenSize()
     w = h * sw / sh
   end
   local ratio = h > 1080 and h / 1080 or 1
-  return math.floor(w / ratio + 0.5), math.floor(h / ratio + 0.5), ratio
+  return floor(w / ratio + 0.5), floor(h / ratio + 0.5), ratio
 end
 
--- Field pixels per unit of a frame with this effective scale (768 units
--- span the screen's height at scale 1).
 function Rain:pixelsPerUnit(effectiveScale)
   return effectiveScale * self.field.height / 768
 end
 
 function Rain:ensureField()
   local w, h, ratio = self:screenSize()
-  self.ratio = ratio   -- screen pixels per field pixel
+  self.ratio = ratio
   if not self.field then
-    self.field = Field.new({ width = w, height = h, seed = math.floor((GetTime and GetTime() or os.time()) * 1000) })
+    self.field = Field.new({ width = w, height = h, seed = floor((GetTime and GetTime() or os.time()) * 1000) })
     self.steering = Steering.new()
+    Movement.steering = self.steering
     self.camera = Camera.new("fixed")
-    self.field:setColor(self:get("color"))
+    self.auto = Auto.new(self:autoHost())
+    for _, key in ipairs(self.LOOK) do self:applyKey(key, false) end
+    for _, key in ipairs({ "color", "custom", "drift" }) do self:applyKey(key, false) end
+    self:afterLook()
   elseif self.field.width ~= w or self.field.height ~= h then
     self.field:resize(w, h)
     self.warmed = false
   end
   if not self.warmed then
+    self:paint(0)
     for _ = 1, self.WARM_STEPS do self.field:step() end
     self.warmed = true
   end
 end
 
+-- Look ------------------------------------------------------------------------
+-- Push one look value into the field (organic: Auto's staggered turns).
+function Rain:applyKey(key, organic)
+  local field = self.field
+  if not field then return end
+  local v = self:value(key)
+  if key == "flow" then field:setFlow(v, organic)
+  elseif key == "reverse" then field:setReverse(v, organic)
+  elseif key == "density" then field:setDensity(v)
+  elseif key == "font" then field:setFont(v)
+  elseif key == "chars" or key == "custom" then field:setCharacters(self:value("chars"), self:value("custom"))
+  elseif key == "pattern" then field:setPattern(v)
+  elseif key == "trails" or key == "tmin" or key == "tmax" then
+    field:setTrails(self:value("trails") == "varied", self:value("tmin"), self:value("tmax"))
+  elseif key == "fade" then field.smooth = v == "smooth"
+  elseif key == "view" or key == "camera" then self.lookChanged = true
+  elseif key == "direction" then self.organicTurn = organic
+  end
+end
+
+-- After look changes: view and camera, which redraw every window.
+function Rain:afterLook()
+  if not self.field then return end
+  local flat = self:value("view") == "flat"
+  self.field:setDepth(not flat)
+  self.perspective = flat and 0 or 1
+  local mode = flat and "fixed" or self:value("camera")
+  if not Camera.RATE[mode] then mode = "fixed" end
+  local wasMoving = self.camera:moving()
+  local changed = self.camera:setMode(mode)
+  if changed or self.lookChanged then
+    self.lookChanged = false
+    for p in pairs(self.visible) do
+      if wasMoving and not self.camera:moving() then p:leaveOrbit() end
+      p:rebuild()
+    end
+  end
+  self.strength = max(0.1, min(1, (self:get("strength") or 100) / 100))
+  self.auto.interval = self:get("autoInterval")
+end
+
+-- Color for the step being stamped: the palette or the chosen color, turned
+-- by Auto's hue shift and the player's presses, drifting slowly when the
+-- palette allows (the suite's color fluctuation, without the music).
+function Rain:paint(dt)
+  local field = self.field
+  self.clockTime = (self.clockTime or 0) + dt
+  local t = self.clockTime
+  self.nudge = (self.nudge or 0) * exp(-dt * 3 / self.NUDGE_TIME)
+  local turn = (self:value("hueShift") or 0) + self.nudge
+  local drift = self.DRIFT[self:get("drift")] or 0
+  local name = self:value("palette")
+  local P = Color.PALETTE[name]
+  if P then
+    local hue = P.hue + turn + P.span * drift * (0.6 * sin(t * 0.13) + 0.4 * sin(t * 0.047 + 1.7))
+    local bright = P.low + (P.high - P.low) * (0.5 + 0.5 * sin(t * 0.21 + 0.5) * (drift > 0 and 1 or 0))
+    local sat = max(P.satFloor, 100 - 15 * drift * (0.5 + 0.5 * sin(t * 0.09)))
+    self.inks = Color.inks(hue, sat, Color.inkLightness(bright), P.satFloor, self.inks)
+    field:setInks(self.inks)
+  else
+    local hex = self:get("color") or "#00ff41"
+    if hex ~= self.hex then
+      self.hex = hex
+      self.hr, self.hg, self.hb = Color.hex(hex)
+      if not self.hr then self.hr, self.hg, self.hb = 0, 1, 65 / 255 end
+    end
+    local r, g, b = self.hr, self.hg, self.hb
+    local swing = 12 * drift * sin(t * 0.13)
+    if abs(turn + swing) > 0.05 then
+      local h, s, l = Color.toHsl(r, g, b)
+      r, g, b = Color.hsl(h + turn + swing, s, l)
+    end
+    field.r, field.g, field.b, field.ink = r * 0.8, g * 0.8, b * 0.8, nil
+  end
+end
+
+-- The direction the rain goes now. "follow" is the player's movement, in
+-- screen terms: forward = toward you in every window, back = away, strafe
+-- and turns sideways. While the camera turns, that screen direction is
+-- carried into the rain's world on the axis closest to it.
+local AXES = Field.VEC
+function Rain:worldDirection(name)
+  if not self.camera:moving() then return name end
+  local R = self.camera.R
+  local v = AXES[Field.INDEX[name]]
+  -- R rows are the camera's axes in world space: world = R^T v
+  local wx = R[1] * v[1] + R[4] * v[2] + R[7] * v[3]
+  local wy = R[2] * v[1] + R[5] * v[2] + R[8] * v[3]
+  local wz = R[3] * v[1] + R[6] * v[2] + R[9] * v[3]
+  local best, score = nil, -2
+  local hold = self.heldAxis
+  for d = 1, 6 do
+    local a = AXES[d]
+    local s = a[1] * wx + a[2] * wy + a[3] * wz
+    if d == hold then s = s + 0.2 end   -- no flicker between two near axes
+    if s > score then best, score = d, s end
+  end
+  self.heldAxis = best
+  return Field.NAMES[best]
+end
+
+function Rain:direction()
+  local d = self:value("direction")
+  if d == "follow" then
+    d = self:worldDirection(self.steering.current)
+  end
+  return d
+end
+
+-- Auto -------------------------------------------------------------------------
+function Rain:autoHost()
+  local rain = self
+  return {
+    KEYS = self.LOOK,
+    get = function(key) return rain:value(key) end,
+    base = function(key) return rain:get(key) end,
+    set = function(key, value, organic)
+      rain.live[key] = value
+      rain:applyKey(key, organic)
+      if key == "view" or key == "camera" then rain:afterLook() end
+    end,
+    random = math.random,
+    sources = function(density) return rain.field.columns * (density or rain:value("density")) / 100 end,
+    current = function() return rain.steering.current end,
+    cloud = function(on)
+      if on then rain.field:enterCloud() else rain.field:leaveCloud() end
+    end,
+  }
+end
+
+-- Auto runs when the player leaves the game alone with a window open, and
+-- lets go the moment they move or press anything. Cloud only ever shows
+-- inside Auto.
+function Rain:idle()
+  local quiet = now() - (self.lastInput or -1e9)
+  local still = (self.steering.speed or 0) <= 0.1 and next(self.steering.keys) == nil
+  return still and quiet >= (self:get("idleDelay") or 8)
+end
+
+function Rain:updateAuto(dt)
+  local auto = self.auto
+  local want = self:get("auto") == "idle" and self:idle()
+  if want and not auto.active then
+    auto:start(self:get("cloud"))
+  elseif not want and auto.active then
+    auto:stop()
+  end
+  if auto.active then auto.cloud = self:get("cloud") end
+  auto:update(dt)
+  -- when Auto has let go and everything glided home, the live look is the settings again
+  if not auto.active and next(auto.glides) == nil and next(self.live) then
+    for k, v in pairs(self.live) do
+      if v == self:get(k) then self.live[k] = nil end
+    end
+  end
+end
+
+-- Inputs -----------------------------------------------------------------------
+function Rain:pressed()
+  self.lastInput = now()
+end
+
+function Rain:react(kind, name)
+  if not (self.field and self:get("reactions") and self.nVisible > 0) then return end
+  local t = now()
+  if t - (self.lastReaction or -1) < self.DEDUPE and kind == self.lastKind then return end
+  self.lastReaction, self.lastKind = t, kind
+  local field = self.field
+  if kind == "jump" then
+    local r, g, b = Field.inkOf(field, floor(field.time) % 997 + 1)
+    field:flare(10, Field.INDEX.up, min(1, r * 1.25), min(1, g * 1.25), min(1, b * 1.25), 12)
+    self.surge = max(self.surge or 1, 1.2)
+  elseif kind == "action" then
+    local r, g, b = Color.hsl(Color.hueFor(name), 90, 55)
+    field:flare(6, field.heading, r * 0.8, g * 0.8, b * 0.8, 10)
+    self.nudge = (self.nudge or 0) + self.NUDGE
+  elseif kind == "cast" then
+    self.surge = self.SURGE
+  end
+end
+
+function Rain:inputHandler()
+  local rain = self
+  return {
+    move = function(key, down)
+      rain.steering:press(key, down)
+      rain:pressed()
+      if rain.steerLog then say(("%s %s (%s)"):format(key, down and "down" or "up", rain.steering:want())) end
+    end,
+    jump = function() rain:pressed(); rain:react("jump") end,
+    action = function(name) rain:pressed(); rain:react("action", name) end,
+    cast = function() rain:pressed(); rain:react("cast") end,
+  }
+end
+
+-- Windows ---------------------------------------------------------------------
 function Rain:apply()
   if not self.field then return end
-  self.field:setColor(self:get("color"))
-  local mode = self:get("camera")
-  if not Camera.RATE[mode] then mode = "fixed" end
-  if self.camera:setMode(mode) then
-    for p in pairs(self.visible) do p:rebuild() end
-  end
-  self.strength = math.max(0.1, math.min(1, (self:get("strength") or 100) / 100))
+  self:afterLook()
   local on = self:get("enabled")
   if not on then
     for _, p in ipairs(self.panels) do
@@ -107,19 +338,19 @@ function Rain:apply()
   end
 end
 
--- Windows ---------------------------------------------------------------------
 function Rain:onWindowShown(p)
   if not self:get("enabled") then return end
   local leave = MatrixRainUIDB and MatrixRainUIDB.leave
   if Windows.fullScreen(p.window) or (leave and leave[p.window.mruiName or ""]) then
-    -- a screen-sized window is a scene (barber shop, character customizing):
-    -- no backdrop, no rain, its art left alone
+    -- a screen-sized window is a scene (barber shop, character customizing),
+    -- and a window named with /mrui leave stays as Blizzard draws it
     p.frame:Hide()
     Windows.release(p.window)
     return
   end
   p.frame:Show()
   self:ensureField()
+  if self.nVisible == 0 then self:pressed() end   -- opening a window is input too
   if not self.visible[p] then
     self.visible[p] = true
     self.nVisible = self.nVisible + 1
@@ -169,29 +400,46 @@ function Rain:discover()
   for _, window in ipairs(Windows.candidates()) do self:attach(window) end
 end
 
--- Clock (rain-animation-clock.js): whole steps of the reference delay, at
--- most four to catch up, and a fresh start after a long gap.
+-- Clock (rain-animation-clock.js): whole steps of the step delay, at most
+-- four to catch up, and a fresh start after a long gap. The delay is the
+-- suite's speed setting (66 = 35 ms), set by the player's pace and quickened
+-- while a spell is sent.
 function Rain:stepOnce()
   local field = self.field
-  field:setDirection(self.steering.current)
+  field:setDirection(self:direction(), self.organicTurn)
   local before = field.frame - 1
   field:step()
   local newest = field.frame - 1
-  if self.camera:moving() then self.steps = (self.steps or 0) + 1; return end
+  self.steps = (self.steps or 0) + 1
+  if self.camera:moving() then return end
   for p in pairs(self.visible) do
     p:settle(before)
-    p:retire(newest - Field.LIFE)
     p:fill(newest, true)
     p:fade(newest, self.strength)
   end
-  self.steps = (self.steps or 0) + 1
+end
+
+function Rain:delay()
+  local ms = max(1, 101 - (self:value("speed") or 66))
+  local pace = self.live.direction == nil and self:value("direction") == "follow" and self.steering:pace() or 1
+  return max(0.004, ms / 1000 * pace / (self.surge or 1))
 end
 
 function Rain:onUpdate(elapsed)
   local started = debugprofilestop and debugprofilestop()
+  local field = self.field
   local speed = Movement.sample(elapsed)
+  if speed > 0.1 then self:pressed() end
   self.steering:update(elapsed, speed)
-  local delay = math.max(0.004, Field.STEP_MS / 1000 * self.steering:pace())
+  self:updateAuto(elapsed)
+  if self.surge and self.surge > 1 then
+    self.surge = 1 + (self.surge - 1) * exp(-elapsed * 3 / self.SURGE_TIME)
+    if self.surge < 1.01 then self.surge = 1 end
+  end
+  self:paint(elapsed)
+  field.time = field.time + elapsed * 1000
+  local delay = self:delay()
+  field.stepSeconds = delay
   if self.clock == nil or elapsed > self.GAP_RESET then
     self.clock = delay
   else
@@ -205,7 +453,7 @@ function Rain:onUpdate(elapsed)
   end
   if self.clock >= delay then self.clock = self.clock % delay end
   local phase = self.clock / delay
-  local newest = self.field.frame - 1
+  local newest = field.frame - 1
   self.rescan = (self.rescan or 0) + elapsed
   local rescan = self.rescan >= self.RESCAN
   if self.quick and self.quick > 0 then
@@ -218,16 +466,20 @@ function Rain:onUpdate(elapsed)
   if self.camera:moving() then
     local R = self.camera:advance(elapsed)
     self.orbitClock = (self.orbitClock or 0) + elapsed
-    if self.orbitClock >= self.ORBIT_INTERVAL or count > 0 then
+    if self.orbitClock >= self.ORBIT_INTERVAL or count > 0 or field:inCloud() then
       self.orbitClock = 0
       orbit = R
     end
   end
+  local ring = field:longest() + 1
   for p in pairs(self.visible) do
+    if p.ring ~= ring then
+      if orbit then p:clear(); p.ring = ring else p:rebuild() end
+    end
     if orbit then
       p:measure()
       p.backlogN = 0
-      p:orbit(newest, phase, orbit, self.ORBIT_WORK / math.max(1, self.nVisible))
+      p:orbit(newest, phase, orbit, self.ORBIT_WORK / max(1, self.nVisible))
     elseif not self.camera:moving() then
       if p:measure() then p:rebuild() end
       if p.backlogN > 0 then p:drainBacklog(newest); p:fade(newest, self.strength) end
@@ -250,6 +502,7 @@ function Rain:startDriver()
     self.driver:SetScript("OnUpdate", function(_, elapsed) self:onUpdate(elapsed) end)
   end
   self.clock = nil
+  Movement.reset()
   self.driver:Show()
 end
 
@@ -266,27 +519,58 @@ Rain.TEXT_EVENTS = { "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_
 
 function Rain:stopDriver()
   if self.driver then self.driver:Hide() end
+  if self.auto and self.auto.active then self.auto:stop() end
+end
+
+-- Share codes ------------------------------------------------------------------
+function Rain:exportCode()
+  return Codec.export(function(key) return self:get(key) end)
+end
+
+function Rain:importCode(code)
+  local settings, why = Codec.import(code)
+  if not settings then return false, why end
+  MatrixRainUIDB = MatrixRainUIDB or {}
+  for k, v in pairs(settings) do
+    if v ~= nil and self.DEFAULTS[k] ~= nil then MatrixRainUIDB[k] = v end
+  end
+  for k in pairs(self.live) do self.live[k] = nil end
+  self:reload()
+  return true, why
+end
+
+-- Every setting pushed again (after a reset or an import).
+function Rain:reload()
+  if not self.field then return end
+  for _, key in ipairs(self.LOOK) do self:applyKey(key, false) end
+  for _, key in ipairs({ "color", "custom", "drift" }) do self:applyKey(key, false) end
+  self.lookChanged = true
+  self:apply()
 end
 
 -- Slash command ---------------------------------------------------------------
+local function pick(list, text)
+  text = (text or ""):lower()
+  for _, c in ipairs(list) do
+    if c[1] == text or c[2]:lower() == text then return c[1] end
+  end
+end
+Rain.pick = pick
+
 function Rain:colorByName(text)
   text = (text or ""):lower()
   for _, c in ipairs(self.COLORS) do
     if c[2]:lower() == text or c[1] == text or c[1] == "#" .. text then return c[1] end
   end
-end
-
-function Rain:cameraByName(text)
-  text = (text or ""):lower()
-  for _, c in ipairs(self.CAMERAS) do
-    if c[1] == text then return c[1] end
-  end
+  if text:match("^#?%x%x%x%x%x%x$") then return "#" .. text:gsub("^#", "") end
 end
 
 function Rain:probe()
   say(("screen %dx%d field pixels, %d columns, %d on"):format(self.field.width, self.field.height, self.field.columns, #self.field.active))
-  say(("movement hooks %d, facing %s, speed %s, clip %s"):format(self.hooks or 0, GetPlayerFacing and tostring(GetPlayerFacing() ~= nil) or "no",
-    GetUnitSpeed and "yes" or "no", self.panels[1] and tostring(self.panels[1].frame.SetClipsChildren ~= nil) or "?"))
+  local rep = Inputs.report or {}
+  say(("inputs: %d movement hooks, jump %s, actions %s, keys %s, facing %s, speed %s"):format(rep.hooks or 0, rep.jump and "yes" or "no",
+    rep.action and "yes" or "no", rep.keyboard and "yes" or "no", GetPlayerFacing and tostring(GetPlayerFacing() ~= nil) or "no",
+    GetUnitSpeed and "yes" or "no"))
   local any = false
   for _, p in ipairs(self.panels) do
     if p.window:IsVisible() then
@@ -294,30 +578,77 @@ function Rain:probe()
       local c = p.counts or { textures = 0, text = 0 }
       say(("%s: strata %s level %d, rain level %d/%d, %d copies, %d backgrounds hidden, %d texts lightened"):format(
         p.window.mruiName or "?", p.window:GetFrameStrata(), p.window:GetFrameLevel(), p.frame:GetFrameLevel(),
-        p.cohorts[0]:GetFrameLevel(), p.live, c.textures, c.text))
+        p.rainLevel or 0, p.live, c.textures, c.text))
     end
   end
   if not any then say(("%d windows found; open one and probe again"):format(#self.panels)) end
 end
 
+local USAGE = "/mrui on | off | auto on/off | cloud on/off | reactions on/off | palette <name> | color <name or #hex> | "
+  .. "pattern <name> | chars <set> | flow single/counterflow/crossflow | direction <follow|down|up|left|right|toward|away> | "
+  .. "reverse | view 3d/flat | camera <name> | speed/density/font/strength <number> | trails even/varied | fade stepped/smooth | "
+  .. "export | import <code> | steer | reset | probe | stats | text | art | leave"
+
 function Rain:slash(msg)
   local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
   cmd = cmd:lower()
+  local word = rest:lower()
+  local onoff = nil
+  if word == "on" then onoff = true elseif word == "off" then onoff = false end
+  local num = tonumber(rest)
   if cmd == "on" or cmd == "off" then
     self:set("enabled", cmd == "on")
     say("rain " .. cmd)
-  elseif cmd == "strength" and tonumber(rest) then
-    self:set("strength", math.max(10, math.min(100, math.floor(tonumber(rest)))))
-    say(("strength %d%%"):format(self:get("strength")))
+  elseif cmd == "auto" and onoff ~= nil then
+    self:set("auto", onoff and "idle" or "off"); say("Auto " .. word)
+  elseif cmd == "cloud" and onoff ~= nil then
+    self:set("cloud", onoff); say("Cloud in Auto " .. word)
+  elseif cmd == "reactions" and onoff ~= nil then
+    self:set("reactions", onoff); say("reactions " .. word)
+  elseif cmd == "palette" and (word == "single" or Color.PALETTE[word]) then
+    self:set("palette", word); say("palette " .. word)
   elseif cmd == "color" and self:colorByName(rest) then
-    self:set("color", self:colorByName(rest))
+    self:set("color", self:colorByName(rest)); self:set("palette", "single")
     say("color " .. self:get("color"))
-  elseif cmd == "camera" and self:cameraByName(rest) then
-    self:set("camera", self:cameraByName(rest))
-    say("camera " .. self:get("camera"))
+  elseif cmd == "pattern" and pick(Color.PATTERNS, word) then
+    self:set("pattern", pick(Color.PATTERNS, word)); say("pattern " .. word)
+  elseif cmd == "chars" and pick(self.CHARSETS, word) then
+    self:set("chars", pick(self.CHARSETS, word)); say("characters " .. word)
+  elseif cmd == "custom" and rest ~= "" then
+    self:set("custom", rest:sub(1, 512)); self:set("chars", "custom"); say("custom characters set")
+  elseif cmd == "flow" and pick(Field.FLOWS, word) then
+    self:set("flow", pick(Field.FLOWS, word)); say("flow " .. word)
+  elseif cmd == "direction" and pick(self.DIRECTIONS, word) then
+    self:set("direction", pick(self.DIRECTIONS, word)); say("direction " .. word)
+  elseif cmd == "reverse" then
+    self:set("reverse", not self:get("reverse")); say("reverse " .. (self:get("reverse") and "on" or "off"))
+  elseif cmd == "view" and (word == "3d" or word == "flat") then
+    self:set("view", word); say("view " .. word)
+  elseif cmd == "camera" and pick(self.CAMERAS, word) then
+    self:set("camera", pick(self.CAMERAS, word)); say("camera " .. self:get("camera"))
+  elseif (cmd == "speed" or cmd == "density" or cmd == "strength") and num then
+    self:set(cmd, max(cmd == "strength" and 10 or 1, min(100, floor(num)))); say(("%s %d"):format(cmd, self:get(cmd)))
+  elseif cmd == "font" and num then
+    self:set("font", max(4, min(40, floor(num)))); say(("font %d"):format(self:get("font")))
+  elseif cmd == "trails" and (word == "even" or word == "varied") then
+    self:set("trails", word); say("trails " .. word)
+  elseif cmd == "fade" and (word == "stepped" or word == "smooth") then
+    self:set("fade", word); say("fade " .. word)
+  elseif cmd == "export" then
+    local code = self:exportCode()
+    if ns.ShowCode then ns.ShowCode(code) else say(code) end
+  elseif cmd == "import" and rest ~= "" then
+    local ok, why = self:importCode(rest)
+    say(ok and ("code loaded" .. (why ~= "" and (": " .. why) or "")) or why)
+  elseif cmd == "steer" then
+    self.steerLog = not self.steerLog
+    local s = self.steering
+    say(("steering log %s. now: wanted %s, showing %s, rain %s, speed %.1f, camera %s"):format(self.steerLog and "on" or "off",
+      s.wanted, s.current, self:direction(), s.speed or 0, self.camera.mode))
   elseif cmd == "reset" then
     MatrixRainUIDB = {}
-    self:apply()
+    for k in pairs(self.live) do self.live[k] = nil end
+    self:reload()
     say("settings reset")
   elseif cmd == "probe" then
     self:ensureField()
@@ -366,12 +697,13 @@ function Rain:slash(msg)
   elseif cmd == "stats" then
     local live = 0
     for p in pairs(self.visible) do live = live + p.live end
-    say(("%d glyph copies on screen, %d textures made, %.2f ms a frame"):format(live, Panel.stats(), self.cost or 0))
+    say(("%d glyph copies on screen, %d textures made, %.2f ms a frame, Auto %s"):format(live, Panel.stats(), self.cost or 0,
+      self.auto and self.auto.active and (self.auto.phase == "cloud" and "on (Cloud)" or "on") or "off"))
   elseif cmd == "options" or cmd == "" then
     if ns.OpenOptions then ns.OpenOptions() end
-    say("/mrui on | off | strength 10-100 | color original/red/orange/yellow/bright green/blue/purple/pink | camera fixed/corkscrew/gyroscope/showcase | reset | probe | stats | text | art | leave")
+    say(USAGE)
   else
-    say("/mrui on | off | strength 10-100 | color <name> | camera <name> | reset | probe | stats | text | art | leave")
+    say(USAGE)
   end
 end
 
@@ -392,7 +724,8 @@ events:SetScript("OnEvent", function(_, event, arg1)
     MatrixRainUIDB = MatrixRainUIDB or {}
   elseif event == "PLAYER_LOGIN" then
     Rain:ensureField()
-    Rain.hooks = Movement.attach(Rain.steering)
+    Rain:pressed()
+    Rain.inputs = Inputs.attach(Rain:inputHandler())
     Rain:apply()
     Rain:discover()
     if ns.BuildOptions then ns.BuildOptions() end

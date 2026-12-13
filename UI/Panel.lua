@@ -2,10 +2,16 @@
 --
 -- Every glyph mark in the reference stays where it was stamped and only
 -- fades, so each on-screen copy here is one texture, placed once at birth.
--- Textures are grouped by birth step under 41 "cohort" frames; a cohort's
--- frame alpha is the trail fade for its age, so a whole step's worth of
--- glyphs dims with one SetAlpha. Only the newest cohort moves, sliding from
--- the previous stamp as the reference's smooth motion does.
+-- Textures are grouped by birth step and trail-length class under "cohort"
+-- frames; a cohort's frame alpha is the trail fade for its age, so a whole
+-- step's worth of glyphs dims with one SetAlpha. Only the newest cohorts
+-- move, sliding from the previous stamp as the reference's smooth motion does.
+--
+-- Each window looks at the rain from its own center: the vanishing point of
+-- toward and away sits in the middle of the window, so forward reads as
+-- coming at you in every window, not as sliding off to one side. Glyphs at
+-- the focal depth keep their screen place, so neighbouring windows still
+-- line up there.
 local _, ns = ...
 ns = ns or {}
 
@@ -16,22 +22,18 @@ local Panel = {}
 Panel.__index = Panel
 ns.Panel = Panel
 
-local RING = Field.LIFE + 1
+local RING = Field.RING
 local BOX = Glyphs.box                       -- left, top, right, bottom in em (y up)
 local BACKFILL_PER_FRAME = 4000              -- copies placed per frame when a window opens
 
--- Textures live in the cohort frame they were made on and are reused there
--- step after step, so placing a glyph usually costs three client calls
--- (texture coordinates, size, position). Anything that did not change since
--- the texture's last use is not set again. Draw order among glyphs does not
--- matter: one color blended over itself gives the same result in any order.
 local created = 0
 function Panel.stats() return created end
 
--- Level of detail. Glyphs up to 24 screen pixels use the texture made for
--- their exact whole-pixel size and sit on whole pixels, so each pixel shows
--- what the reference shader computes for it: crisp, no blur. Larger glyphs
--- use the next texture up, scaled down a little.
+-- Level of detail. Glyphs up to 32 screen pixels use the texture made for
+-- their exact whole-pixel size: FreeType's pixel-fitted rendering, put on
+-- whole screen pixels and sampled without filtering, so every screen pixel
+-- shows exactly one rendered pixel and nothing is blurred. Larger glyphs use
+-- the next texture up, scaled down a little.
 local LODS = Glyphs.lods
 local exact, EXACT_MAX = {}, 0
 for i, lod in ipairs(LODS) do
@@ -55,21 +57,78 @@ local function pickLod(size)
 end
 Panel.pickLod = pickLod
 
--- Texture coordinates for glyph g in a level of detail.
+-- Texture file and coordinates for glyph g in a level of detail.
 local coords = {}
 for i, lod in ipairs(LODS) do
   coords[i] = {}
-  local cu, cv = lod.cell / lod.width, lod.cell / lod.height
-  for g = 1, Glyphs.count do
-    local col, row = (g - 1) % lod.columns, floor((g - 1) / lod.columns)
-    coords[i][g] = { col * cu, (col + 1) * cu, row * cv, (row + 1) * cv }
+  for p, page in ipairs(Glyphs.pages) do
+    local tex = lod.pages[p]
+    local cu, cv = lod.cell / tex.width, lod.cell / tex.height
+    for k = 0, page.count - 1 do
+      local col, row = k % tex.columns, floor(k / tex.columns)
+      coords[i][page.first + k] = { col * cu, (col + 1) * cu, row * cv, (row + 1) * cv, tex.file, i <= #LODS and exact[lod.em] == lod }
+    end
   end
 end
+Panel.coords = coords
+
+local function setGlyph(t, uv)
+  if t.file ~= uv[5] then
+    -- whole-pixel sizes are drawn texel for pixel, without filtering
+    t:SetTexture(uv[5], "CLAMP", "CLAMP", uv[6] and "NEAREST" or "LINEAR")
+    t.file = uv[5]
+  end
+  if t.uv ~= uv then
+    t:SetTexCoord(uv[1], uv[2], uv[3], uv[4])
+    t.uv = uv
+  end
+end
+
+local function newTexture(c)
+  local t = c:CreateTexture(nil, "ARTWORK")
+  created = created + 1
+  -- this addon puts every glyph on whole pixels itself
+  if t.SetSnapToPixelGrid then t:SetSnapToPixelGrid(false) end
+  if t.SetTexelSnappingBias then t:SetTexelSnappingBias(0) end
+  t:ClearAllPoints()
+  return t
+end
+
+-- One pool of spare textures per window. WoW never frees a texture, so a
+-- cohort gives back what it no longer needs and the next one that grows
+-- takes from here: a window holds about as many textures as it shows at
+-- its busiest, not that many per cohort.
+local function take(self, c)
+  local n = self.npool
+  if n == 0 then
+    self.made = self.made + 1
+    return newTexture(c)
+  end
+  local t = self.pool[n]
+  self.pool[n] = nil
+  self.npool = n - 1
+  if t.owner ~= c then
+    t:SetParent(c)
+    t.owner = c
+    t.ox, t.oy = nil, nil        -- anchor again, to its new cohort
+  end
+  return t
+end
+
+local function give(self, t)
+  if t:IsShown() then t:Hide() end
+  t.vz, t.stamp, t.key, t.hidden = nil, nil, nil, true
+  local n = self.npool + 1
+  self.npool = n
+  self.pool[n] = t
+end
+Panel.SLACK = 16           -- spare textures a camera cohort keeps for the next redraw
 
 -- Panel -----------------------------------------------------------------------
 -- rain: the shared state (field, color, strength, unitsPerPixel lookup)
 function Panel.new(rain, window)
-  local self = setmetatable({ rain = rain, window = window, cohorts = {}, live = 0, backlog = {}, backlogN = 0 }, Panel)
+  local self = setmetatable({ rain = rain, window = window, cohorts = {}, list = {}, live = 0, backlog = {}, backlogN = 0,
+    pool = {}, npool = 0, made = 0 }, Panel)
   local frame = CreateFrame("Frame", nil, window)
   frame:SetAllPoints(window)
   if frame.SetClipsChildren then frame:SetClipsChildren(true) end
@@ -77,15 +136,27 @@ function Panel.new(rain, window)
   back:SetAllPoints(frame)
   back:SetColorTexture(0, 0, 0, 1)
   self.frame, self.back = frame, back
-  for i = 0, RING - 1 do
-    local c = CreateFrame("Frame", nil, frame)
-    c:SetAllPoints(frame)
-    c.textures, c.n, c.used, c.birth, c.alpha = {}, 0, 0, -1, -1
-    self.cohorts[i] = c
-  end
+  for i = 0, RING - 1 do self.cohorts[i] = {} end
+  self.ring = (rain.field and rain.field:longest() or Field.MAX_LIFE) + 1
   self.rect = { 0, 0, 0, 0 }
+  self.view = { 0, 0, 1 }
+  self.shx, self.shy = 0, 0
   self:levels()
   return self
+end
+
+-- The cohort frame for one ring slot and trail class, made when first used.
+function Panel:cohort(slot, cls)
+  local set = self.cohorts[slot]
+  local c = set[cls]
+  if c then return c end
+  c = CreateFrame("Frame", nil, self.frame)
+  c:SetAllPoints(self.frame)
+  c.textures, c.n, c.used, c.birth, c.alpha, c.slot, c.cls, c.count = {}, 0, 0, -1, -1, slot, cls, 0
+  if self.rainLevel then c:SetFrameLevel(self.rainLevel) end
+  set[cls] = c
+  self.list[#self.list + 1] = c
+  return c
 end
 
 -- Black backdrop under the rain, rain under everything the window draws:
@@ -100,66 +171,72 @@ function Panel:levels()
   local rain = level >= 1 and level - 1 or 0
   if rain <= back then rain = back + 1 end
   self.frame:SetFrameLevel(back)
-  for i = 0, RING - 1 do self.cohorts[i]:SetFrameLevel(rain) end
+  self.rainLevel = rain
+  for _, c in ipairs(self.list) do c:SetFrameLevel(rain) end
 end
 
--- Field pixels covered by the panel, and field pixels per panel unit.
+-- Field pixels covered by the panel, field pixels per panel unit, and the
+-- window's own view: its center, and how far that is from the field's.
 function Panel:measure()
   self:levels()
   local f = self.frame
   local left, top, right, bottom = f:GetLeft(), f:GetTop(), f:GetRight(), f:GetBottom()
   if not (left and top and right and bottom) then return false end
+  local field = self.rain.field
   local k = self.rain:pixelsPerUnit(f:GetEffectiveScale())
-  local H = self.rain.field.height
+  local H = field.height
   local r = self.rect
   local changed = self.k ~= k or r[1] ~= left * k or r[2] ~= H - top * k or r[3] ~= right * k or r[4] ~= H - bottom * k
   self.k = k
   r[1], r[2], r[3], r[4] = left * k, H - top * k, right * k, H - bottom * k
+  local v = self.view
+  v[1], v[2] = (r[1] + r[3]) / 2, (r[2] + r[4]) / 2
+  self.shx, self.shy = v[1] - field.cx, v[2] - field.cy
   return changed
 end
 
 -- Hide a cohort's textures (window closed or moved).
 function Panel:clearCohort(c)
   local list = c.textures
-  for i = 1, c.used do list[i]:Hide() end
+  for i = #list, 1, -1 do give(self, list[i]); list[i] = nil end
   if c.byKey then
-    for i = 1, c.made or 0 do list[i]:Hide() end
-    c.byKey, c.active, c.spare, c.free, c.nfree, c.key = nil, nil, nil, nil, 0, nil
+    for i = 1, c.nactive do give(self, c.active[i]) end
+    for i = 1, c.nfree do give(self, c.free[i]) end
+    c.byKey, c.active, c.spare, c.free, c.nfree, c.nactive, c.key = nil, nil, nil, nil, 0, 0, nil
   end
   self.live = self.live - c.n
   c.n, c.used, c.birth = 0, 0, -1
 end
 
 function Panel:clear()
-  for i = 0, RING - 1 do self:clearCohort(self.cohorts[i]) end
+  for _, c in ipairs(self.list) do self:clearCohort(c) end
   self.backlogN = 0
 end
 
 -- Put texture t where a glyph of `size` field pixels with its baseline
--- origin at px,py (field pixels, y down) belongs: on whole screen pixels.
+-- origin at px,py (field pixels, y down) belongs. The origin goes on a whole
+-- screen pixel, and so does the cell around it.
 local function position(self, c, t, px, py, size)
   local ratio, k, rect = self.rain.ratio, self.k, self.rect
   local unit = k * ratio                          -- screen pixels per panel unit
   local lod, isExact = pickLod(size * ratio)
   local edge, left, top
   if isExact then
-    local em = lod.em
     edge = lod.cell
-    left = floor(px * ratio + BOX[1] * em + 0.5)
-    top = floor(py * ratio - BOX[2] * em + 0.5)
+    left = floor(px * ratio + 0.5) - lod.ox
+    top = floor(py * ratio + 0.5) - lod.oy
   else
-    local s = size * ratio
-    edge = s * lod.cell / lod.em
-    left = floor(px * ratio + BOX[1] * s + 0.5)
-    top = floor(py * ratio - BOX[2] * s + 0.5)
+    local s = size * ratio / lod.em
+    edge = lod.cell * s
+    left = floor(px * ratio - lod.ox * s + 0.5)
+    top = floor(py * ratio - lod.oy * s + 0.5)
   end
-  local cell = edge
+  t.sx, t.sy, t.sw = left, top, edge
   edge = edge / unit
   if t.edge ~= edge then
     t:SetSize(edge, edge)
     t.edge = edge
   end
-  t.sx, t.sy, t.sw = left, top, cell
   local ox, oy = (left - rect[1] * ratio) / unit, -(top - rect[2] * ratio) / unit
   if t.ox ~= ox or t.oy ~= oy then
     t:SetPoint("TOPLEFT", c, "TOPLEFT", ox, oy)
@@ -167,13 +244,12 @@ local function position(self, c, t, px, py, size)
   end
   return lod
 end
+Panel.position = position
 
 -- Behind text the rain is kept dim (Panel:setQuiet): a glyph whose middle
 -- falls inside one of the panel's quiet boxes (screen pixels) shows at DIM.
 Panel.DIM = 0.22
-local function quietAt(self, t)
-  local q = self.quiet
-  if not q or q.n == 0 then return 1 end
+local function quietAt(q, t)
   local x, y = t.sx + t.sw * 0.5, t.sy + t.sw * 0.5
   for i = 1, q.n do
     local b = q[i]
@@ -186,51 +262,48 @@ local function setFade(self, t, fade)
   t.base = fade
   local q = self.quiet
   local a = fade
-  if q and q.n > 0 then a = fade * quietAt(self, t) end
+  if q and q.n > 0 then a = fade * quietAt(q, t) end
   if t.fade ~= a then
     t:SetAlpha(a)
     t.fade = a
   end
 end
 
--- Place copy number n of cohort c.
-local function place(self, c, n, px, py, size, depth, fade, glyph, r, g, b)
-  local t = c.textures[n]
-  if not t then
-    t = c:CreateTexture(nil, "ARTWORK")
-    created = created + 1
-    c.textures[n] = t
-    t:ClearAllPoints()
-  end
-  local lod = position(self, c, t, px, py, size)
-  if t.lod ~= lod then
-    t:SetTexture(lod.file)
-    t.lod = lod
-  end
-  local uv = coords[lod.index][glyph]
-  if t.uv ~= uv then
-    t:SetTexCoord(uv[1], uv[2], uv[3], uv[4])
-    t.uv = uv
-  end
+local function paint(self, t, glyph, lod, r, g, b, fade)
+  setGlyph(t, coords[lod.index][glyph])
   t.glyph = glyph
   if t.r ~= r or t.g ~= g or t.b ~= b then
     t:SetVertexColor(r, g, b)
     t.r, t.g, t.b = r, g, b
   end
   setFade(self, t, fade)
+end
+
+-- Place copy number n of cohort c.
+local function place(self, c, n, px, py, size, fade, glyph, r, g, b)
+  local t = c.textures[n]
+  if not t then
+    t = take(self, c)
+    t.owner = c
+    c.textures[n] = t
+  end
+  paint(self, t, glyph, position(self, c, t, px, py, size), r, g, b, fade)
   if n > c.used then t:Show() end
   return t
 end
 
 -- Draw every copy of the marks born at `birth` that touch this panel.
 -- One visitor for all marks, fed through upvalues, so filling allocates nothing.
-local cur, curC, curGlyph, curR, curG, curB, curDX, curDY, curDZ, curNewest, curCount
+local cur, curC, curGlyph, curR, curG, curB, curDX, curDY, curDZ, curNewest, curA, curP
 local curF, curCX, curCY
 local function visit(px, py, size, depth, fade)
-  curCount = curCount + 1
-  local t = place(cur, curC, curCount, px, py, size, depth, fade, curGlyph, curR, curG, curB)
+  local c = curC
+  local count = c.count + 1
+  c.count = count
+  fade = floor(fade * curA * 64 + 0.5) / 64
+  local t = place(cur, c, count, px, py, size, fade, curGlyph, curR, curG, curB)
   if curNewest then
-    local scale = curF / depth
+    local scale = curF / Field.project(depth, curP)
     t.vx, t.vy, t.vz = (px - curCX) / scale, (py - curCY) / scale, depth
     t.dx, t.dy, t.dz = curDX, curDY, curDZ
   else
@@ -241,49 +314,63 @@ end
 function Panel:fill(birth, newest)
   local field = self.rain.field
   local s = field:slot(birth)
-  local c = self.cohorts[birth % RING]
-  self.live = self.live - c.n
-  c.birth = birth
-  cur, curC, curNewest, curCount = self, c, newest, 0
-  curF, curCX, curCY = Field.FOCAL, field.cx, field.cy
-  local rect = self.rect
+  local slot = birth % self.ring
+  local set = self.cohorts[slot]
+  for _, c in pairs(set) do
+    self.live = self.live - c.n
+    c.birth, c.count = birth, 0
+  end
+  cur, curNewest = self, newest
+  local view = self.view
+  view[3] = self.rain.perspective or 1
+  curF, curCX, curCY, curP = Field.FOCAL, view[1], view[2], view[3]
+  local rect, shx, shy = self.rect, self.shx, self.shy
+  local SX, SY, SZ, SG, SR, SGr, SB, SDX, SDY, SDZ, SF, SA, SC = s.x, s.y, s.z, s.glyph, s.r, s.g, s.b, s.dx, s.dy, s.dz, s.f, s.a, s.cls
+  local age, lives = field.frame - 1 - birth, field.classLife
   for n = 1, s.n do
-    curGlyph, curR, curG, curB = s.glyph[n], s.r[n], s.g[n], s.b[n]
-    curDX, curDY, curDZ = s.dx[n], s.dy[n], s.dz[n]
-    field:copies(s.x[n], s.y[n], s.z[n], rect, BOX, visit)
+    local cls = SC[n]
+    if age < lives[cls] then        -- marks whose trail already ended are not drawn
+    local c = set[cls] or self:cohort(slot, cls)
+    if c.birth ~= birth then c.birth, c.count = birth, 0 end
+    curC = c
+    curGlyph, curR, curG, curB = SG[n], SR[n], SGr[n], SB[n]
+    curDX, curDY, curDZ, curA = SDX[n], SDY[n], SDZ[n], SA[n]
+    field:copies(SX[n] - shx, SY[n] - shy, SZ[n], rect, BOX, visit, SF[n], view)
+    end
   end
   cur, curC = nil, nil
-  -- textures left over from this cohort's last use
-  local list = c.textures
-  for i = curCount + 1, c.used do list[i]:Hide() end
-  if curCount > c.used or curCount < c.used then c.used = curCount end
-  c.n = curCount
-  self.live = self.live + curCount
-  return curCount
+  local total = 0
+  for _, c in pairs(set) do
+    -- textures left over from this cohort's last use
+    local list, count = c.textures, c.count
+    -- what this cohort no longer needs goes back to the window's pool
+    for i = #list, count + 1, -1 do give(self, list[i]); list[i] = nil end
+    c.used, c.n = count, count
+    total = total + count
+  end
+  self.live = self.live + total
+  return total
 end
 
--- Slide the newest cohort: drawn at location - delta * (1 - phase).
+-- Slide the newest cohorts: drawn at location - delta * (1 - phase).
 function Panel:slide(birth, phase)
-  local c = self.cohorts[birth % RING]
-  if c.birth ~= birth then return end
-  local field = self.rain.field
-  local F, cx, cy, font = Field.FOCAL, field.cx, field.cy, field.font
+  local view = self.view
+  local F, cx, cy, p = Field.FOCAL, view[1], view[2], view[3]
+  local font = self.rain.field.font
   local back = 1 - phase
-  for i = 1, c.n do
-    local t = c.textures[i]
-    if t.vz then
-      local depth = t.vz - t.dz * back
-      if depth > Field.NEAR then
-        local scale = F / depth
-        local lod = position(self, c, t, cx + (t.vx - t.dx * back) * scale, cy + (t.vy - t.dy * back) * scale, font * scale)
-        if t.lod ~= lod then
-          t:SetTexture(lod.file)
-          t.lod = lod
-          local uv = coords[lod.index][t.glyph]
-          t:SetTexCoord(uv[1], uv[2], uv[3], uv[4])
-          t.uv = uv
+  for _, c in pairs(self.cohorts[birth % self.ring]) do
+    if c.birth == birth then
+      for i = 1, c.n do
+        local t = c.textures[i]
+        if t.vz then
+          local depth = t.vz - t.dz * back
+          if depth > Field.NEAR then
+            local scale = F / Field.project(depth, p)
+            local lod = position(self, c, t, cx + (t.vx - t.dx * back) * scale, cy + (t.vy - t.dy * back) * scale, font * scale)
+            setGlyph(t, coords[lod.index][t.glyph])
+            setFade(self, t, t.base or 1)
+          end
         end
-        setFade(self, t, t.base or 1)
       end
     end
   end
@@ -338,42 +425,58 @@ function Panel:setQuiet(texts)
   local old = self.quiet or { n = 0 }
   if sameBoxes(old, boxes) then return false end
   self.quiet = boxes
-  for i = 0, RING - 1 do
-    local c = self.cohorts[i]
+  for _, c in ipairs(self.list) do
     local list = c.textures
-    for n = 1, math.max(c.used, c.made or 0) do
+    for n = 1, #list do
       local t = list[n]
-      if t and t.sx then setFade(self, t, t.base or 1) end
+      if t.sx then setFade(self, t, t.base or 1) end
+    end
+    local act = c.active
+    if act then
+      for n = 1, c.nactive do
+        local t = act[n]
+        if t.sx then setFade(self, t, t.base or 1) end
+      end
     end
   end
   return true
 end
 
--- A step's glyphs are gone once they are LIFE steps old. Their textures stay
--- shown but invisible (cohort alpha 0) until the next step reuses them.
-function Panel:retire(birth)
-  local c = self.cohorts[birth % RING]
-  if c.birth == birth then
-    self.live = self.live - c.n
-    c.n, c.birth = 0, -1
-    if c.alpha ~= 0 then c.alpha = 0; c:SetAlpha(0) end
+-- Settle the cohorts that just stopped being the newest at their stamps.
+function Panel:settle(birth)
+  self:slide(birth, 1)
+  for _, c in pairs(self.cohorts[birth % self.ring]) do
+    if c.birth == birth then
+      for i = 1, c.n do c.textures[i].vz = nil end
+    end
   end
 end
 
--- Settle the cohort that just stopped being the newest at its stamp.
-function Panel:settle(birth)
-  local c = self.cohorts[birth % RING]
-  if c.birth ~= birth then return end
-  self:slide(birth, 1)
-  for i = 1, c.n do c.textures[i].vz = nil end
-end
-
--- Trail fade: one alpha per cohort.
+-- Trail fade: one alpha per cohort, from its class's trail length. A cohort
+-- past the end of its trail goes dark until its slot is used again.
 function Panel:fade(newestBirth, strength)
-  for i = 0, RING - 1 do
-    local c = self.cohorts[i]
+  local field = self.rain.field
+  local lives, smooth, varied = field.classLife, field.smooth, field.varied
+  local level = Field.level
+  for _, c in ipairs(self.list) do
     local a = 0
-    if c.birth >= 0 then a = Field.level(newestBirth - c.birth) * strength end
+    if c.birth >= 0 then
+      local age, life = newestBirth - c.birth, lives[c.cls]
+      if age >= life then
+        -- past the end of its trail: dark. Its slot comes round again in
+        -- ring - life steps; if that is a while (a short trail among long
+        -- ones), its textures go back to the pool for the cohorts that grow.
+        self.live = self.live - c.n
+        c.n, c.birth = 0, -1
+        if not c.byKey and self.ring - life > 2 then
+          local list = c.textures
+          for i = #list, 1, -1 do give(self, list[i]); list[i] = nil end
+          c.used = 0
+        end
+      else
+        a = level(age, life, smooth, varied) * strength
+      end
+    end
     if a ~= c.alpha then
       c.alpha = a
       c:SetAlpha(a)
@@ -383,13 +486,16 @@ end
 
 -- Rebuild from the field's history (window opened, moved or resized).
 -- Newest first, so the bright heads appear at once and the dim tails follow.
+-- Cohorts cycle through ring slots one longer than the longest trail, so a
+-- window keeps only the textures its trails need.
 function Panel:rebuild()
   self:clear()
+  self.ring = self.rain.field:longest() + 1
   self:measure()
   local field = self.rain.field
   local newest = field.frame - 1
   local n = 0
-  for age = 0, Field.LIFE - 1 do
+  for age = 0, field:longest() - 1 do
     local birth = newest - age
     if birth >= 0 then
       n = n + 1
@@ -401,10 +507,11 @@ end
 
 function Panel:drainBacklog(newest)
   local budget = BACKFILL_PER_FRAME
+  local longest = self.rain.field:longest()
   while self.backlogN > 0 and self.backlogAt <= self.backlogN and budget > 0 do
     local birth = self.backlog[self.backlogAt]
     self.backlogAt = self.backlogAt + 1
-    if newest - birth < Field.LIFE then
+    if newest - birth < longest then
       budget = budget - self:fill(birth, birth == newest)
     end
   end
@@ -415,8 +522,7 @@ end
 -- in its world and the camera turns around the point 500 units ahead, so
 -- every copy lands somewhere new each redraw. Glyphs stay upright and flat
 -- to the screen; depth changes only their position, font size and fade.
--- Cohorts are drawn newest first; once `cap` copies are placed the older,
--- dimmer cohorts are left out of that redraw.
+-- Once `cap` work is reached, dimmer copies are left out of the redraw.
 local FADE_IN, FADE_OUT = Field.NEAR, Field.FAR - 300
 local function frustum(depth)
   if depth >= FADE_IN + 40 then
@@ -441,15 +547,9 @@ local function camTexture(self, c, key)
     c.free[c.nfree] = nil
     c.nfree = c.nfree - 1
   else
-    c.made = (c.made or 0) + 1
-    t = c.textures[c.made]
-    if not t then
-      t = c:CreateTexture(nil, "ARTWORK")
-      created = created + 1
-      c.textures[c.made] = t
-      t:ClearAllPoints()
-    end
-    t:Hide()
+    t = take(self, c)
+    t.owner = c
+    if t:IsShown() then t:Hide() end
     t.hidden, t.stamp = true, nil
   end
   c.byKey[key] = t
@@ -458,22 +558,7 @@ local function camTexture(self, c, key)
 end
 
 local function camPlace(self, c, t, px, py, size, fade, glyph, r, g, b, stamp)
-  local lod = position(self, c, t, px, py, size)
-  if t.lod ~= lod then
-    t:SetTexture(lod.file)
-    t.lod = lod
-  end
-  local uv = coords[lod.index][glyph]
-  if t.uv ~= uv then
-    t:SetTexCoord(uv[1], uv[2], uv[3], uv[4])
-    t.uv = uv
-  end
-  t.glyph = glyph
-  if t.r ~= r or t.g ~= g or t.b ~= b then
-    t:SetVertexColor(r, g, b)
-    t.r, t.g, t.b = r, g, b
-  end
-  setFade(self, t, fade)
+  paint(self, t, glyph, position(self, c, t, px, py, size), r, g, b, fade)
   if t.stamp == nil or t.hidden then t:Show(); t.hidden = false end
   t.stamp = stamp
 end
@@ -487,8 +572,40 @@ local function cellId(o) return (o[4] + 16) * 1024 + (o[5] + 16) * 32 + (o[6] + 
 -- still need more than `cap` copies, and sinks back when it can.
 local LIGHT = 0.5
 
-local orbitCohort = {}       -- birth -> cohort, for this redraw
-local levelOf = {}
+-- A cohort's first camera redraw: drop what fixed drawing left.
+local function camReady(c)
+  if c.byKey then return end
+  -- what fixed drawing left becomes this cohort's spares
+  local list = c.textures
+  c.byKey, c.free, c.nfree = {}, {}, 0
+  for i = #list, 1, -1 do
+    local t = list[i]
+    list[i] = nil
+    if t:IsShown() then t:Hide() end
+    t.hidden, t.stamp = true, nil
+    c.nfree = c.nfree + 1
+    c.free[c.nfree] = t
+  end
+  c.used = 0
+  c.active, c.spare, c.nactive = {}, {}, 0
+end
+
+local function camRelease(self, c)
+  local act = c.active
+  for i = 1, c.nactive do
+    local t = act[i]
+    act[i] = nil
+    c.byKey[t.key] = nil
+    if not t.hidden then t:Hide(); t.hidden = true end
+    c.nfree = c.nfree + 1
+    c.free[c.nfree] = t
+  end
+  c.nactive = 0
+  self.live = self.live - c.n
+  c.n = 0
+end
+
+local levelOf = {}           -- birth -> { [cls] = trail level } for this redraw
 local planes = { {}, {}, {}, {}, {}, {} }
 local nw = { {}, {}, {}, {}, {}, {} }
 local reach = {}
@@ -498,9 +615,9 @@ function Panel:orbit(newest, phase, R, cap)
   local ratio = self.rain.ratio
   local tiles = self.tiles
   if not tiles then tiles = {}; self.tiles = tiles end
-  local rect = self.rect
-  local F, cx0, cy0, font, NEAR, FAR = Field.FOCAL, field.cx, field.cy, field.font, Field.NEAR, Field.FAR
-  Camera.planes(field, rect, BOX, font, NEAR, FAR, planes)
+  local rect, view = self.rect, self.view
+  local F, cx0, cy0, font, NEAR, FAR = Field.FOCAL, view[1], view[2], field.font, Field.NEAR, Field.FAR
+  Camera.planes(field, rect, BOX, font, NEAR, FAR, planes, cx0, cy0)
   local grids = field:grid()
   local grid = grids
   local R1, R2, R3, R4, R5, R6, R7, R8, R9 = R[1], R[2], R[3], R[4], R[5], R[6], R[7], R[8], R[9]
@@ -510,41 +627,28 @@ function Panel:orbit(newest, phase, R, cap)
   local light = (self.light or LIGHT) / ratio
   self.orbitStamp = (self.orbitStamp or 0) + 1
   local stamp = self.orbitStamp
+  local lives, smooth, varied = field.classLife, field.smooth, field.varied
+  local longest = field:longest()
+  local strength = self.rain.strength
+  local ring = self.ring
 
   -- Cohorts: who holds which birth this redraw.
-  for age = 0, RING - 1 do
+  for age = 0, ring - 1 do
     local birth = newest - age
-    local c = self.cohorts[birth % RING]
-    if not c.byKey then
-      -- first camera redraw on this cohort: drop what fixed drawing left
-      local list = c.textures
-      for i = 1, c.used do list[i]:Hide() end
-      c.made, c.used = c.used, 0
-      for i = 1, c.made do list[i].hidden = true; list[i].stamp = nil end
-      c.byKey, c.free, c.nfree = {}, {}, 0
-      for i = c.made, 1, -1 do c.nfree = c.nfree + 1; c.free[c.nfree] = list[i] end
-      c.active, c.spare, c.nactive = {}, {}, 0
-    end
-    local drawn = birth >= 0 and age < Field.LIFE
-    if c.birth ~= birth or not drawn then
-      local act = c.active
-      for i = 1, c.nactive do
-        local t = act[i]
-        act[i] = nil
-        c.byKey[t.key] = nil
-        if not t.hidden then t:Hide(); t.hidden = true end
-        c.nfree = c.nfree + 1
-        c.free[c.nfree] = t
+    local set = self.cohorts[birth % ring]
+    local drawn = birth >= 0 and age < longest
+    for _, c in pairs(set) do
+      camReady(c)
+      if c.birth ~= birth or not drawn or age >= lives[c.cls] then
+        camRelease(self, c)
+        c.birth = (drawn and age < lives[c.cls]) and birth or -1
       end
-      c.nactive = 0
-      self.live = self.live - c.n
-      c.n = 0
-      c.birth = drawn and birth or -1
+      c.count = 0
     end
-    c.count = 0
     if drawn then
-      orbitCohort[birth] = c
-      levelOf[birth] = Field.level(age)
+      local lv = levelOf[birth] or {}
+      for k = 1, Field.CLASSES do lv[k] = Field.level(age, lives[k], smooth, varied) end
+      levelOf[birth] = lv
     end
   end
 
@@ -571,7 +675,8 @@ function Panel:orbit(newest, phase, R, cap)
   local c1, c2, c3, c4, c5, c6 = W1.sy, W2.sy, W3.sy, W4.sy, W5.sy, W6.sy
   local e1, e2, e3, e4, e5, e6 = W1.sz, W2.sz, W3.sz, W4.sz, W5.sz, W6.sz
   local slots = field.slots
-  local ringN = field.life + 1
+  local ringN = field.ringN
+  local cohorts = self.cohorts
 
   local examined = 0
   -- How far each trail stage can reach and still clear the light floor.
@@ -579,7 +684,7 @@ function Panel:orbit(newest, phase, R, cap)
   for st = 1, 8 do
     local r = FAR
     if light > 0 then
-      local d = Field.LEVELS[st] * font * F / light
+      local d = Field.stageMax(st, smooth) * font * F / light
       if d < r then r = d end
     end
     reach[st] = r
@@ -588,7 +693,7 @@ function Panel:orbit(newest, phase, R, cap)
   local P6 = planes[6]
   P6.d = farthest
   local d6 = W6.d - FAR                       -- plane 6 without its far term
-  local tn = farthest > NEAR and Camera.tiles(R, field, planes, NEAR, farthest, tiles) or 0
+  local tn = farthest > NEAR and Camera.tiles(R, field, planes, NEAR, farthest, tiles, self.shx, self.shy) or 0
   local gpad = font * 1.3
   local f1, f2, f3, f4, f5, f6 = W1.fine, W2.fine, W3.fine, W4.fine, W5.fine, W6.fine
   for k = 1, tn do
@@ -645,41 +750,45 @@ function Panel:orbit(newest, phase, R, cap)
               if a6 > 0 then local m = ceil(-w * inv); if m > slo then slo = m end elseif a6 < 0 then local m = floor(-w * inv); if m < shi then shi = m end elseif w < 0 then shi = -1 end
             end
             if slo > shi then break end
-            do
-              local stageGrid = grids[st]
-              for bx = slo, shi do
-                local bucket = stageGrid[row + bx]
-                if bucket.count > 0 then
+            local stageGrid = grids[st]
+            for bx = slo, shi do
+              local bucket = stageGrid[row + bx]
+              if bucket.count > 0 then
                 local births, ns = bucket.birth, bucket.n
-                  examined = examined + bucket.count
-                  for i = 1, bucket.count do
-                    local birth, n = births[i], ns[i]
+                examined = examined + bucket.count
+                for i = 1, bucket.count do
+                  local birth, n = births[i], ns[i]
+                  local lv = levelOf[birth]
+                  if lv then
                     local s = slots[birth % ringN]
+                    local cls = s.cls[n]
+                    local level = lv[cls]
+                    local mf = s.f[n]
                     local x, y, z = s.x[n], s.y[n], s.z[n] - F
                     if birth == newest then x, y, z = x - s.dx[n] * back, y - s.dy[n] * back, z - s.dz[n] * back end
                     local vz = R7 * x + R8 * y + R9 * z + F + oz
-                    if vz > NEAR and vz < FAR and levelOf[birth] * font * F >= light * vz then
+                    if vz > NEAR and vz < FAR and level * mf * F >= light * vz then
                       local scale = F / vz
-                      local size = font * scale
+                      local size = mf * scale
                       local px = cx0 + (R1 * x + R2 * y + R3 * z + ox) * scale
                       if px + br * size >= rl and px + bl * size <= rr then
                         local py = cy0 + (R4 * x + R5 * y + R6 * z + oy) * scale
                         if py - bt * size <= rb and py - bb * size >= rt then
                           local fade = frustum(vz)
-                          if levelOf[birth] * fade * size >= light then
-                            local c = orbitCohort[birth]
+                          if level * fade * size >= light then
+                            local c = cohorts[birth % ring][cls] or self:cohort(birth % ring, cls)
+                            camReady(c)
+                            c.birth = birth
                             local count = c.count + 1
                             c.count = count
                             local t = camTexture(self, c, n * 32768 + id)
-                            camPlace(self, c, t, px, py, size, floor(fade * 64 + 0.5) / 64, s.glyph[n], s.r[n], s.g[n], s.b[n], stamp)
+                            camPlace(self, c, t, px, py, size, floor(fade * s.a[n] * 64 + 0.5) / 64, s.glyph[n], s.r[n], s.g[n], s.b[n], stamp)
                             c.spare[count] = t
                           end
                         end
                       end
                     end
                   end
-
-
                 end
               end
             end
@@ -692,29 +801,39 @@ function Panel:orbit(newest, phase, R, cap)
 
   local total = 0
   -- Finish each cohort: copies that left the view go back to the pool.
-  for age = 0, Field.LIFE - 1 do
+  for age = 0, ring - 1 do
     local birth = newest - age
-    if birth < 0 then break end
-    local c = orbitCohort[birth]
-    local act = c.active
-    for i = 1, c.nactive do
-      local t = act[i]
-      act[i] = nil
-      if t.stamp ~= stamp then
-        c.byKey[t.key] = nil
-        if not t.hidden then t:Hide(); t.hidden = true end
-        c.nfree = c.nfree + 1
-        c.free[c.nfree] = t
+    for _, c in pairs(cohorts[birth % ring]) do
+      if c.byKey then
+        local act = c.active
+        for i = 1, c.nactive do
+          local t = act[i]
+          act[i] = nil
+          if t.stamp ~= stamp then
+            c.byKey[t.key] = nil
+            if not t.hidden then t:Hide(); t.hidden = true end
+            c.nfree = c.nfree + 1
+            c.free[c.nfree] = t
+          end
+        end
+        local count = c.count
+        c.active, c.spare, c.nactive = c.spare, act, count
+        -- spares beyond a few go back to the window's pool
+        local free = c.free
+        while c.nfree > Panel.SLACK do
+          give(self, free[c.nfree])
+          free[c.nfree] = nil
+          c.nfree = c.nfree - 1
+        end
+        self.live = self.live - c.n + count
+        c.n = count
+        total = total + count
+        local lv = levelOf[birth]
+        local a = (lv and c.birth == birth) and lv[c.cls] * strength or 0
+        if c.alpha ~= a then c.alpha = a; c:SetAlpha(a) end
       end
     end
-    local count = c.count
-    c.active, c.spare, c.nactive = c.spare, act, count
-    self.live = self.live - c.n + count
-    c.n = count
-    total = total + count
-    local a = levelOf[birth] * self.rain.strength
-    if c.alpha ~= a then c.alpha = a; c:SetAlpha(a) end
-    orbitCohort[birth], levelOf[birth] = nil, nil
+    levelOf[birth] = nil
   end
   -- Keep the work within `cap` (marks looked at + 3 per copy drawn) by
   -- raising the light floor; ease it back when there is room.
@@ -729,6 +848,13 @@ function Panel:orbit(newest, phase, R, cap)
   return total
 end
 Panel.LIGHT = LIGHT
+
+-- Back from a camera view to fixed drawing: cohorts start clean.
+function Panel:leaveOrbit()
+  for _, c in ipairs(self.list) do
+    if c.byKey then self:clearCohort(c) end
+  end
+end
 
 function Panel:destroy()
   self:clear()

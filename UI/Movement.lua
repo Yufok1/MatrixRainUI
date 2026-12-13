@@ -31,8 +31,16 @@ function Movement.attach(steering)
   return n
 end
 
--- Called every frame; returns the player's speed in yards per second.
 local lastFacing, mouseTurn
+
+-- Forget the last facing (the rain stopped while no window was open), so
+-- the first frame back doesn't read the whole time away as one fast turn.
+function Movement.reset()
+  if mouseTurn and Movement.steering then Movement.steering:press("mouse" .. mouseTurn, false) end
+  lastFacing, mouseTurn = nil, nil
+end
+
+-- Called every frame; returns the player's speed in yards per second.
 function Movement.sample(dt)
   local steering = Movement.steering
   local speed = 0
@@ -47,6 +55,11 @@ function Movement.sample(dt)
       if want then steering:press("mouse" .. want, true) end
       mouseTurn = want
     end
+  elseif mouseTurn then
+    -- No facing to compare (inside some instances the client hides it):
+    -- let go of the turn rather than leave the rain stuck sideways.
+    steering:press("mouse" .. mouseTurn, false)
+    mouseTurn = nil
   end
   lastFacing = facing
   return speed
