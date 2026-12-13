@@ -16,7 +16,7 @@ ns.Inputs = Inputs
 -- Binding actions to steering keys.
 local MOVES = {
   MOVEFORWARD = "forward", MOVEBACKWARD = "back", STRAFELEFT = "left", STRAFERIGHT = "right",
-  TURNLEFT = "turnleft", TURNRIGHT = "turnright",
+  TURNLEFT = "turnleft", TURNRIGHT = "turnright", MOVEANDSTEER = "forward",
 }
 Inputs.MOVES = MOVES
 local HOOKS = {
@@ -26,6 +26,8 @@ local HOOKS = {
   StrafeRightStart = { "right", true }, StrafeRightStop = { "right", false },
   TurnLeftStart = { "turnleft", true }, TurnLeftStop = { "turnleft", false },
   TurnRightStart = { "turnright", true }, TurnRightStop = { "turnright", false },
+  -- both mouse buttons: run forward while steering with the mouse
+  MoveAndSteerStart = { "forward", true }, MoveAndSteerStop = { "forward", false },
 }
 Inputs.HOOKS = HOOKS
 
@@ -39,6 +41,11 @@ function Inputs.attach(handler)
         hooksecurefunc(name, function() handler.move(what[1], what[2]) end)
         report.hooks = report.hooks + 1
       end
+    end
+    -- autorun has no key held, but it is the player running forward
+    local AUTORUN = { ToggleAutoRun = "toggle", StartAutoRun = true, StopAutoRun = false }
+    for name, how in pairs(AUTORUN) do
+      if type(_G[name]) == "function" then hooksecurefunc(name, function() handler.autorun(how) end) end
     end
     if type(_G.JumpOrAscendStart) == "function" then
       hooksecurefunc("JumpOrAscendStart", function() handler.jump("hook") end)

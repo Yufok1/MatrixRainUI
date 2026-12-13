@@ -20,9 +20,11 @@ rain only ever runs on straight axes.
 - **Pattern:** classic, rainbow, pentad, chaos or harmonic.
 - **Trails:** even or varied lengths, stepped or smooth fade.
 - **Speed, density and font size.**
-- **View and camera:** 3D or flat; camera Fixed, Corkscrew, Gyroscope or
-  Showcase. The rain stays put and the camera turns around it; glyphs stay
-  upright and pixel-sharp.
+- **View:** 3D or flat, with a fixed camera. Switching glides between the two
+  over four seconds the way the suite does: each new head is drawn at the
+  depth of the moment, so the heads carry the parallax in and the trails
+  behind them stay where they were drawn. Glyphs stay upright and
+  pixel-sharp.
 - **Share codes:** `/mrui export` gives a code, `/mrui import <code>` loads
   one, including the suite's own MR17 codes.
 
@@ -36,7 +38,10 @@ rain only ever runs on straight axes.
   flashes its own color and turns the hue a little, casting speeds the rain.
 - **Auto when idle:** leave the game alone with a window open and Auto
   changes the look the way the suite's Auto does, with Cloud if you keep it
-  on. Any input hands the rain back to you and your own settings glide back.
+  on. Any input hands the rain back to you at once: the movement keys steer
+  it straight away, numbers like font size glide back, and if Cloud was
+  showing, each head turns into rain going your way from where it is.
+  Autorun and running with both mouse buttons count as moving.
 
 ## The windows
 
@@ -70,7 +75,7 @@ Or `/mrui`:
 `on | off | auto on/off | cloud on/off | reactions on/off | palette <name> |
 color <name or #hex> | pattern <name> | chars <set> | custom <text> |
 flow single/counterflow/crossflow | direction follow/down/up/left/right/toward/away |
-reverse | view 3d/flat | camera fixed/corkscrew/gyroscope/showcase |
+reverse | view 3d/flat |
 speed/density/font/strength <number> | trails even/varied | fade stepped/smooth |
 export | import <code> | reset`
 
@@ -81,8 +86,8 @@ anything still too dark), `art` (art hidden in each open window), `leave`
 
 ## Building and testing
 
-Tests: `lua5.1 tests/run.lua` (needs node for the camera check).
-Cost: `lua5.1 tools/cost.lua [camera]`.
+Tests: `lua5.1 tests/run.lua`.
+Cost: `lua5.1 tools/cost.lua [3d|flat]`.
 Glyph textures: `python3 -I tools/build_atlas.py <addon dir> <noto woff> <jetbrains woff>`
 (the fontsource npm packages' 400 weight woff files).
 

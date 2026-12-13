@@ -141,9 +141,8 @@ function ns.BuildOptions()
   slide("tmax", "Longest trail", 4, 160, 1, "%d", "Used with varied trails.")
   choose("fade", "Fade", { { "stepped", "Stepped" }, { "smooth", "Smooth" } }, "Stepped is the original's eight-step fade; Smooth fades evenly.")
 
-  header("Camera")
-  choose("view", "View", { { "3d", "3D" }, { "flat", "Flat" } }, "Flat keeps every glyph at one depth and the camera still.")
-  choose("camera", "Camera", Rain.CAMERAS, "The rain stays where it is; Corkscrew, Gyroscope and Showcase turn the camera around it.")
+  header("View")
+  choose("view", "View", { { "3d", "3D" }, { "flat", "Flat" } }, "3D gives the rain depth; Flat keeps every glyph at one depth. Switching glides between the two.")
 
   header("Auto and reactions")
   check("auto", "Auto when idle", "When you leave the game alone with a window open, Auto changes the look the way the suite's Auto does. Any input brings your own settings back.",

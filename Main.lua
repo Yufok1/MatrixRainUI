@@ -2,7 +2,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 
-local Field, Steering, Panel, Windows, Movement, Camera = ns.Field, ns.Steering, ns.Panel, ns.Windows, ns.Movement, ns.Camera
+local Field, Steering, Panel, Windows, Movement = ns.Field, ns.Steering, ns.Panel, ns.Windows, ns.Movement
 local Color, Auto, Inputs, Codec = ns.Color, ns.Auto, ns.Inputs, ns.Codec
 local Safe = ns.Safe
 local floor, max, min, sin, exp, abs = math.floor, math.max, math.min, math.sin, math.exp, math.abs
@@ -18,25 +18,20 @@ Rain.DEFAULTS = {
   flow = "single", direction = "follow", reverse = false,
   speed = 66, density = 50, font = 10,
   trails = "even", tmin = 12, tmax = 100, fade = "stepped", smoothHeads = true,
-  camera = "fixed", view = "3d",
+  view = "3d",
   auto = "idle", autoInterval = 12, cloud = true, idleDelay = 8,
   reactions = true,
 }
 -- What Auto may change on the live look (never the saved settings).
-Rain.LOOK = { "direction", "flow", "camera", "view", "palette", "hueShift", "speed", "density", "font", "chars", "pattern",
+Rain.LOOK = { "direction", "flow", "view", "palette", "hueShift", "speed", "density", "font", "chars", "pattern",
   "fade", "trails", "tmin", "tmax", "reverse" }
 
-Rain.CAMERAS = { { "fixed", "Fixed" }, { "corkscrew", "Corkscrew" }, { "gyroscope", "Gyroscope" }, { "showcase", "Showcase" } }
 Rain.DIRECTIONS = { { "follow", "Follow my movement" }, { "down", "Down" }, { "up", "Up" }, { "left", "Left" }, { "right", "Right" },
   { "toward", "Toward me" }, { "away", "Away" } }
 Rain.CHARSETS = { { "katakana", "Katakana" }, { "matrix", "Matrix" }, { "binary", "Binary" }, { "hex", "Hex" }, { "symbols", "Symbols" },
   { "custom", "Custom" } }
 Rain.DRIFTS = { { "off", "Off" }, { "gentle", "Gentle" }, { "lively", "Lively" }, { "wild", "Wild" } }
 Rain.DRIFT = { off = 0, gentle = 0.35, lively = 0.7, wild = 1 }
--- While the camera turns every glyph moves every frame. This is how much
--- work all open windows share per frame; past it the faintest far specks
--- are left out first.
-Rain.ORBIT_WORK = 6000
 -- Every glyph copy is a texture the game draws each frame and moves while
 -- it is new, so the copies all open windows share are held near BUDGET:
 -- when many windows are open, the eye sees less far into the rain. The far
@@ -44,9 +39,9 @@ Rain.ORBIT_WORK = 6000
 -- go first, fading out at the nearer distance as they do at the far one.
 Rain.BUDGET_DEFAULT = 10000
 Rain.BUDGET = Rain.BUDGET_DEFAULT
+Rain.MORPH = 4             -- seconds the view takes between flat and 3D
 Rain.NEAREST_FAR = 900     -- never closer than this (focus is at 500)
 Rain.FAR_STEP = 150        -- how far the distance moves per look while nothing opens or closes
-Rain.ORBIT_INTERVAL = 0
 Rain.COLORS = {
   { "#00ff41", "Original" }, { "#ff0000", "Red" }, { "#ff8000", "Orange" }, { "#ffff00", "Yellow" },
   { "#00ff00", "Bright green" }, { "#0080ff", "Blue" }, { "#8000ff", "Purple" }, { "#ff0080", "Pink" },
@@ -120,7 +115,6 @@ function Rain:ensureField()
     self.field = Field.new({ width = w, height = h, seed = floor((Safe.call(GetTime) or os.time()) * 1000) })
     self.steering = Steering.new()
     Movement.steering = self.steering
-    self.camera = Camera.new("fixed")
     self.auto = Auto.new(self:autoHost())
     for _, key in ipairs(self.LOOK) do self:applyKey(key, false) end
     for _, key in ipairs({ "color", "custom", "drift" }) do self:applyKey(key, false) end
@@ -151,27 +145,31 @@ function Rain:applyKey(key, organic)
   elseif key == "trails" or key == "tmin" or key == "tmax" then
     field:setTrails(self:value("trails") == "varied", self:value("tmin"), self:value("tmax"))
   elseif key == "fade" then field.smooth = v == "smooth"
-  elseif key == "view" or key == "camera" then self.lookChanged = true
+  elseif key == "view" then self.viewChanged = true
   elseif key == "direction" then self.organicTurn = organic
   end
 end
 
--- After look changes: view and camera, which redraw every window.
+-- After look changes: the view, which redraws every window.
 function Rain:afterLook()
   if not self.field then return end
   local flat = self:value("view") == "flat"
   self.field:setDepth(not flat)
-  self.perspective = flat and 0 or 1
-  local mode = flat and "fixed" or self:value("camera")
-  if not Camera.RATE[mode] then mode = "fixed" end
-  local wasMoving = self.camera:moving()
-  local changed = self.camera:setMode(mode)
-  if changed or self.lookChanged then
+  -- flat <-> 3D glides over MORPH seconds with the reference's ease
+  -- (rain-camera.js transitionDepth). Trails stay where they were drawn;
+  -- each new head is drawn at the depth of the moment, so the heads carry
+  -- the parallax in and the trails behind them back it up.
+  local target = flat and 0 or 1
+  if self.perspective == nil then
+    self.perspective, self.morph = target, nil
+  elseif target ~= (self.morph and self.morph.to or self.perspective) then
+    self.morph = { from = self.perspective, to = target, t = 0 }
+    self:fitFar(true)
+  end
+  self.viewChanged = false
+  if self.lookChanged then
     self.lookChanged = false
-    for p in pairs(self.visible) do
-      if wasMoving and not self.camera:moving() then p:leaveOrbit() end
-      p:rebuild()
-    end
+    for p in pairs(self.visible) do p:rebuild() end
   end
   self.strength = max(0.2, min(1, (self:get("strength") or 100) / 100))
   self.auto.interval = self:get("autoInterval")
@@ -214,33 +212,12 @@ end
 
 -- The direction the rain goes now. "follow" is the player's movement, in
 -- screen terms: forward = toward you in every window, back = away, strafe
--- and turns sideways. While the camera turns, that screen direction is
--- carried into the rain's world on the axis closest to it.
-local AXES = Field.VEC
-function Rain:worldDirection(name)
-  if not self.camera:moving() then return name end
-  local R = self.camera.R
-  local v = AXES[Field.INDEX[name]]
-  -- R rows are the camera's axes in world space: world = R^T v
-  local wx = R[1] * v[1] + R[4] * v[2] + R[7] * v[3]
-  local wy = R[2] * v[1] + R[5] * v[2] + R[8] * v[3]
-  local wz = R[3] * v[1] + R[6] * v[2] + R[9] * v[3]
-  local best, score = nil, -2
-  local hold = self.heldAxis
-  for d = 1, 6 do
-    local a = AXES[d]
-    local s = a[1] * wx + a[2] * wy + a[3] * wz
-    if d == hold then s = s + 0.2 end   -- no flicker between two near axes
-    if s > score then best, score = d, s end
-  end
-  self.heldAxis = best
-  return Field.NAMES[best]
-end
+-- and turns sideways.
 
 function Rain:direction()
   local d = self:value("direction")
   if d == "follow" then
-    d = self:worldDirection(self.steering.current)
+    d = self.steering.current
   end
   return d
 end
@@ -255,7 +232,13 @@ function Rain:autoHost()
     set = function(key, value, organic)
       rain.live[key] = value
       rain:applyKey(key, organic)
-      if key == "view" or key == "camera" then rain:afterLook() end
+      if key == "view" then rain:afterLook() end
+    end,
+    -- back to the player's own setting at once, with crisp turns
+    reset = function(key)
+      rain.live[key] = nil
+      rain:applyKey(key, false)
+      if key == "view" then rain:afterLook() end
     end,
     random = math.random,
     sources = function(density) return rain.field.columns * (density or rain:value("density")) / 100 end,
@@ -321,6 +304,8 @@ function Rain:inputHandler()
   local rain = self
   return {
     move = function(key, down)
+      -- forward or back ends autorun in the game, so here too
+      if down and (key == "forward" or key == "back") then rain.steering:press("autorun", false) end
       rain.steering:press(key, down)
       rain:pressed()
       if rain.steerLog then say(("%s %s (%s)"):format(key, down and "down" or "up", rain.steering:want())) end
@@ -328,6 +313,12 @@ function Rain:inputHandler()
     jump = function() rain:pressed(); rain:react("jump") end,
     action = function(name) rain:pressed(); rain:react("action", name) end,
     cast = function() rain:pressed(); rain:react("cast") end,
+    autorun = function(how)
+      local on = how
+      if how == "toggle" then on = not rain.steering.keys.autorun end
+      rain.steering:press("autorun", on)
+      rain:pressed()
+    end,
   }
 end
 
@@ -436,7 +427,10 @@ function Rain:fitFar(jump)
     local cls = s.cls
     for n = 1, s.n do if age < lives[cls[n]] then marks = marks + 1 end end
   end
+  -- while the view glides, budget for the deeper end, so the copies never
+  -- swell past the budget on the way into 3D
   local p = self.perspective or 1
+  if self.morph and self.morph.to > p then p = self.morph.to end
   local function estimate(far) return area * marks * field:copiesPerPixel(far, p) end
   local target = Field.FAR
   if area > 0 and marks > 0 and estimate(Field.FAR) > self.BUDGET then
@@ -470,7 +464,6 @@ function Rain:stepOnce()
   field:step()
   local newest = field.frame - 1
   self.steps = (self.steps or 0) + 1
-  if self.camera:moving() then return end
   for p in pairs(self.visible) do
     p:settle(before)
     p:fill(newest, true)
@@ -480,7 +473,7 @@ end
 
 function Rain:delay()
   local ms = max(1, 101 - (self:value("speed") or 66))
-  local pace = self.live.direction == nil and self:value("direction") == "follow" and self.steering:pace() or 1
+  local pace = self:value("direction") == "follow" and self.steering:pace() or 1
   return max(0.004, ms / 1000 * pace / (self.surge or 1))
 end
 
@@ -491,6 +484,12 @@ function Rain:onUpdate(elapsed)
   if speed > 0.1 then self:pressed() end
   self.steering:update(elapsed, speed)
   self:updateAuto(elapsed)
+  local m = self.morph
+  if m then
+    m.t = m.t + elapsed
+    self.perspective = m.from + (m.to - m.from) * Auto.ease(m.t / self.MORPH)
+    if m.t >= self.MORPH then self.perspective, self.morph = m.to, nil end
+  end
   if self.surge and self.surge > 1 then
     self.surge = 1 + (self.surge - 1) * exp(-elapsed * 3 / self.SURGE_TIME)
     if self.surge < 1.01 then self.surge = 1 end
@@ -528,29 +527,12 @@ function Rain:onUpdate(elapsed)
     self.quickAt = (self.quickAt or 0) + elapsed
     if self.quickAt >= 0.05 then rescan = true; self.quickAt = 0 end
   end
-  local orbit = false
-  if self.camera:moving() then
-    local R = self.camera:advance(elapsed)
-    self.orbitClock = (self.orbitClock or 0) + elapsed
-    if self.orbitClock >= self.ORBIT_INTERVAL or count > 0 or field:inCloud() then
-      self.orbitClock = 0
-      orbit = R
-    end
-  end
   local ring = field:longest() + 1
   for p in pairs(self.visible) do
-    if p.ring ~= ring then
-      if orbit then p:clear(); p.ring = ring else p:rebuild() end
-    end
-    if orbit then
-      p:measure()
-      p.backlogN = 0
-      p:orbit(newest, phase, orbit, self.ORBIT_WORK / max(1, self.nVisible))
-    elseif not self.camera:moving() then
-      if p:measure() then p:rebuild() end
-      if p.backlogN > 0 then p:drainBacklog(newest); p:fade(newest, self.strength) end
-      p:slide(newest, phase)
-    end
+    if p.ring ~= ring then p:rebuild() end
+    if p:measure() then p:rebuild() end
+    if p.backlogN > 0 then p:drainBacklog(newest); p:fade(newest, self.strength) end
+    p:slide(newest, phase)
     if rescan or p == one then
       p.counts = Windows.blacken(p.window, p.frame)
       p:setQuiet(p.counts.texts)
@@ -691,7 +673,7 @@ end
 
 local USAGE = "/mrui on | off | auto on/off | cloud on/off | reactions on/off | palette <name> | color <name or #hex> | "
   .. "pattern <name> | chars <set> | flow single/counterflow/crossflow | direction <follow|down|up|left|right|toward|away> | "
-  .. "reverse | view 3d/flat | camera <name> | speed/density/font/strength <number> | trails even/varied | fade stepped/smooth | "
+  .. "reverse | view 3d/flat | speed/density/font/strength <number> | trails even/varied | fade stepped/smooth | "
   .. "export | import <code> | steer | reset | probe | stats | budget <number> | text | art | leave"
 
 function Rain:slash(msg)
@@ -729,8 +711,8 @@ function Rain:slash(msg)
     self:set("reverse", not self:get("reverse")); say("reverse " .. (self:get("reverse") and "on" or "off"))
   elseif cmd == "view" and (word == "3d" or word == "flat") then
     self:set("view", word); say("view " .. word)
-  elseif cmd == "camera" and pick(self.CAMERAS, word) then
-    self:set("camera", pick(self.CAMERAS, word)); say("camera " .. self:get("camera"))
+  elseif cmd == "camera" then
+    say("the camera stays fixed now; the turning views are gone")
   elseif (cmd == "speed" or cmd == "density" or cmd == "strength") and num then
     self:set(cmd, max(cmd == "strength" and 20 or 1, min(100, floor(num)))); say(("%s %d"):format(cmd, self:get(cmd)))
   elseif cmd == "font" and num then
@@ -748,8 +730,8 @@ function Rain:slash(msg)
   elseif cmd == "steer" then
     self.steerLog = not self.steerLog
     local s = self.steering
-    say(("steering log %s. now: wanted %s, showing %s, rain %s, speed %.1f, camera %s"):format(self.steerLog and "on" or "off",
-      s.wanted, s.current, self:direction(), s.speed or 0, self.camera.mode))
+    say(("steering log %s. now: wanted %s, showing %s, rain %s, speed %.1f"):format(self.steerLog and "on" or "off",
+      s.wanted, s.current, self:direction(), s.speed or 0))
   elseif cmd == "reset" then
     MatrixRainUIDB = {}
     self.BUDGET = self.BUDGET_DEFAULT

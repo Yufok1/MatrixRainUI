@@ -196,7 +196,8 @@ function W.install()
   _G.print = W.print or print
   for _, name in ipairs({ "MoveForwardStart", "MoveForwardStop", "MoveBackwardStart", "MoveBackwardStop",
     "StrafeLeftStart", "StrafeLeftStop", "StrafeRightStart", "StrafeRightStop", "TurnLeftStart", "TurnLeftStop",
-    "TurnRightStart", "TurnRightStop" }) do _G[name] = function() end end
+    "TurnRightStart", "TurnRightStop", "MoveAndSteerStart", "MoveAndSteerStop", "ToggleAutoRun", "StartAutoRun",
+    "StopAutoRun" }) do _G[name] = function() end end
 end
 
 -- Load the addon's files in TOC order into one namespace.

@@ -30,21 +30,12 @@ end
 local ns = W.load(".")
 ns.Rain.events:fire("ADDON_LOADED", "MatrixRainUI")
 ns.Rain.events:fire("PLAYER_LOGIN")
--- MRUI_CAMERA=corkscrew|gyroscope|showcase and MRUI_CAMTIME=camera seconds
-if os.getenv("MRUI_CAMERA") then SlashCmdList.MATRIXRAINUI("camera " .. os.getenv("MRUI_CAMERA")) end
 -- MRUI_CMDS="palette aurora;flow crossflow" runs /mrui commands first
 for cmd in (os.getenv("MRUI_CMDS") or ""):gmatch("[^;]+") do SlashCmdList.MATRIXRAINUI(cmd) end
-if os.getenv("MRUI_WORK") then ns.Rain.ORBIT_WORK = tonumber(os.getenv("MRUI_WORK")) end
 for _, w in ipairs(wins) do w:Show() end
 W.run(warm, fps)
 local k = 1080 / 768
-local camTime = tonumber(os.getenv("MRUI_CAMTIME") or "")
 for f = 1, frames do
-  if camTime then
-    -- hold the camera on the reference's path at camTime + f/fps (gyroscope rate etc.)
-    local cam = ns.Rain.camera
-    cam.time = camTime + (f - 1) / fps * ns.Camera.RATE[cam.mode] - 1 / fps * ns.Camera.RATE[cam.mode]
-  end
   W.run(1 / fps, fps)
   local out = {}
   for _, win in ipairs(wins) do
@@ -53,7 +44,6 @@ for f = 1, frames do
       local ca = c.alpha
       if ca and ca > 0 then
         local list, count = c.textures, c.used
-        if c.byKey then list, count = c.active, c.nactive end
         for n = 1, count do
           local t = list[n]
           if t._shown then

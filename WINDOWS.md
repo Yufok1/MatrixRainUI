@@ -1,4 +1,4 @@
-# What MatrixRainUI does to each window (0.3.3)
+# What MatrixRainUI does to each window (0.3.4)
 
 Rule: only decorative backdrop art goes black (parchment, stone, wood, the
 frame's backdrop and the race or class art behind a model). Anything you read
@@ -71,6 +71,26 @@ Blizzard's bag windows with their own, so their bags get no rain.
 In game: `/mrui art` lists the art hidden in each open window, `/mrui text`
 lists any text still too dark, `/mrui leave` leaves the open windows as
 Blizzard draws them (again to undo).
+
+## Changed in 0.3.4
+
+- The turning camera views (Corkscrew, Gyroscope, Showcase) are gone; the
+  camera is always Fixed. `/mrui camera` now only says so.
+- Cloud lets go from where it is. When you move (or Auto ends), each head
+  turns from its swirl into rain going your way over about a third of a
+  second, starting where it is. Nothing jumps back to where it was before
+  the Cloud began.
+- Flat and 3D glide into each other over four seconds with the suite's
+  ease, from wherever the view is (turning back halfway starts from the
+  halfway point). Drawn trails stay put; new heads carry the depth in. The
+  glyph budget is set for the deeper end when the glide starts, so going
+  into 3D never costs more than the budget.
+- Auto hands everything back the moment you press a movement key: your own
+  direction, flow and the rest at once with crisp turns (Auto's slow,
+  staggered turns stayed on after it ended), and the rain's pace follows
+  your run straight away instead of after two seconds. Autorun and running
+  with both mouse buttons now count as moving, so Auto no longer starts
+  while you run that way.
 
 ## Fixed in 0.3.3
 

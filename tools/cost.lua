@@ -2,9 +2,7 @@
 -- and memory per second, for a few window sizes (UI units at scale 1).
 package.path = "./tests/?.lua;" .. package.path
 local say = print
-local mode = arg[1] or "fixed"
-local cap = tonumber(arg[2])
-local interval = tonumber(arg[3])
+local mode = arg[1] or "3d"
 local sizes = { { "character sheet", 384, 512 }, { "spellbook", 540, 540 }, { "bag", 180, 240 }, { "settings", 940, 700 } }
 for _, sz in ipairs(sizes) do
   package.loaded.wow = nil
@@ -17,10 +15,8 @@ for _, sz in ipairs(sizes) do
   local ns = W.load(".")
   ns.Rain.events:fire("ADDON_LOADED", "MatrixRainUI")
   ns.Rain.events:fire("PLAYER_LOGIN")
-  SlashCmdList.MATRIXRAINUI("camera " .. mode)
+  SlashCmdList.MATRIXRAINUI("view " .. mode)
   if os.getenv("AUTO") ~= "1" then SlashCmdList.MATRIXRAINUI("auto off") end
-  if cap then ns.Rain.ORBIT_WORK = cap end
-  if interval then ns.Rain.ORBIT_INTERVAL = interval end
   win:Show()
   W.run(tonumber(os.getenv("WARM") or 8), 60)
   collectgarbage("collect")

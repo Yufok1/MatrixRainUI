@@ -16,7 +16,7 @@ local _, ns = ...
 ns = ns or {}
 local Safe = ns.Safe
 
-local Field, Glyphs, Camera = ns.Field, ns.Glyphs, ns.Camera
+local Field, Glyphs = ns.Field, ns.Glyphs
 local floor, ceil = math.floor, math.ceil
 
 local Panel = {}
@@ -126,7 +126,6 @@ local function give(self, t)
   pool.n = n
   pool[n] = t
 end
-Panel.SLACK = 16           -- spare textures a camera cohort keeps for the next redraw
 
 -- Panel -----------------------------------------------------------------------
 -- rain: the shared state (field, color, strength, unitsPerPixel lookup)
@@ -204,11 +203,6 @@ end
 function Panel:clearCohort(c)
   local list = c.textures
   for i = #list, 1, -1 do give(self, list[i]); list[i] = nil end
-  if c.byKey then
-    for i = 1, c.nactive do give(self, c.active[i]) end
-    for i = 1, c.nfree do give(self, c.free[i]) end
-    c.byKey, c.active, c.spare, c.free, c.nfree, c.nactive, c.key = nil, nil, nil, nil, 0, 0, nil
-  end
   self.live = self.live - c.n
   c.n, c.used, c.birth = 0, 0, -1
 end
@@ -362,11 +356,10 @@ end
 
 -- The eye now sees only as far as `far`: copies already drawn beyond it go
 -- back to the pool at once, so opening more windows never briefly costs
--- what all of them would at full depth. (Camera views redraw every frame
--- and need no pruning.)
+-- what all of them would at full depth.
 function Panel:prune(far)
   for _, c in ipairs(self.list) do
-    if not c.byKey and c.n > 0 and #c.textures == c.n then
+    if c.n > 0 and #c.textures == c.n then
       local list, keep = c.textures, 0
       for i = 1, c.n do
         local t = list[i]
@@ -501,7 +494,7 @@ function Panel:fade(newestBirth, strength)
         -- ones), its textures go back to the pool for the cohorts that grow.
         self.live = self.live - c.n
         c.n, c.birth = 0, -1
-        if not c.byKey and self.ring - life > 2 then
+        if self.ring - life > 2 then
           local list = c.textures
           for i = #list, 1, -1 do give(self, list[i]); list[i] = nil end
           c.used = 0
@@ -549,346 +542,6 @@ function Panel:drainBacklog(newest)
     end
   end
   if self.backlogAt > self.backlogN then self.backlogN = 0 end
-end
-
--- Camera views (Corkscrew, Gyroscope, Showcase): the rain stays where it is
--- in its world and the camera turns around the point 500 units ahead, so
--- every copy lands somewhere new each redraw. Glyphs stay upright and flat
--- to the screen; depth changes only their position, font size and fade.
--- Once `cap` work is reached, dimmer copies are left out of the redraw.
-local FADE_IN = Field.NEAR
-local function frustum(depth, far)
-  local FADE_OUT = far - 300
-  if depth >= FADE_IN + 40 then
-    if depth <= FADE_OUT then return 1 end
-    local b = (depth - FADE_OUT) / 300
-    if b > 1 then return 0 end
-    return 1 - b * b * (3 - 2 * b)
-  end
-  local a = (depth - FADE_IN) / 40
-  if a < 0 then return 0 end
-  return a * a * (3 - 2 * a)
-end
-
--- In a camera view each copy keeps its own texture from redraw to redraw
--- (keyed by its mark and lattice cell), so a redraw usually costs one
--- position call per copy that crossed a screen pixel, and nothing else.
-local function camTexture(self, c, key)
-  local t = c.byKey[key]
-  if t then return t, false end
-  if c.nfree > 0 then
-    t = c.free[c.nfree]
-    c.free[c.nfree] = nil
-    c.nfree = c.nfree - 1
-  else
-    t = take(self, c)
-    t.owner = c
-    if t:IsShown() then t:Hide() end
-    t.hidden, t.stamp = true, nil
-  end
-  c.byKey[key] = t
-  t.key = key
-  return t, true
-end
-
-local function camPlace(self, c, t, px, py, size, fade, glyph, r, g, b, stamp)
-  paint(self, t, glyph, position(self, c, t, px, py, size), r, g, b, fade)
-  if t.stamp == nil or t.hidden then t:Show(); t.hidden = false end
-  t.stamp = stamp
-end
-
--- Lattice cell id for a key: cells span at most +-15 in x and y, +-15 in z.
-local function cellId(o) return (o[4] + 16) * 1024 + (o[5] + 16) * 32 + (o[6] + 16) end
-
--- Copies dimmer than this (trail level x depth fade x size in screen
--- pixels) are left out while the camera turns: by count they are most of
--- the far specks, by light about 3%. The floor rises if a window would
--- still need more than `cap` copies, and sinks back when it can.
-local LIGHT = 0.5
-
--- A cohort's first camera redraw: drop what fixed drawing left.
-local function camReady(c)
-  if c.byKey then return end
-  -- what fixed drawing left becomes this cohort's spares
-  local list = c.textures
-  c.byKey, c.free, c.nfree = {}, {}, 0
-  for i = #list, 1, -1 do
-    local t = list[i]
-    list[i] = nil
-    if t:IsShown() then t:Hide() end
-    t.hidden, t.stamp = true, nil
-    c.nfree = c.nfree + 1
-    c.free[c.nfree] = t
-  end
-  c.used = 0
-  c.active, c.spare, c.nactive = {}, {}, 0
-end
-
-local function camRelease(self, c)
-  local act = c.active
-  for i = 1, c.nactive do
-    local t = act[i]
-    act[i] = nil
-    c.byKey[t.key] = nil
-    if not t.hidden then t:Hide(); t.hidden = true end
-    c.nfree = c.nfree + 1
-    c.free[c.nfree] = t
-  end
-  c.nactive = 0
-  self.live = self.live - c.n
-  c.n = 0
-end
-
-local levelOf = {}           -- birth -> { [cls] = trail level } for this redraw
-local planes = { {}, {}, {}, {}, {}, {} }
-local nw = { {}, {}, {}, {}, {}, {} }
-local reach = {}
-
-function Panel:orbit(newest, phase, R, cap)
-  local field = self.rain.field
-  local ratio = self.rain.ratio
-  local tiles = self.tiles
-  if not tiles then tiles = {}; self.tiles = tiles end
-  local rect, view = self.rect, self.view
-  local F, cx0, cy0, font, NEAR, FAR = Field.FOCAL, view[1], view[2], field.font, Field.NEAR, self.rain.far or Field.FAR
-  Camera.planes(field, rect, BOX, font, NEAR, FAR, planes, cx0, cy0)
-  local grids = field:grid()
-  local grid = grids
-  local R1, R2, R3, R4, R5, R6, R7, R8, R9 = R[1], R[2], R[3], R[4], R[5], R[6], R[7], R[8], R[9]
-  local bl, bt, br, bb = BOX[1], BOX[2], BOX[3], BOX[4]
-  local rl, rt, rr, rb = rect[1], rect[2], rect[3], rect[4]
-  local back = 1 - phase
-  local light = (self.light or LIGHT) / ratio
-  self.orbitStamp = (self.orbitStamp or 0) + 1
-  local stamp = self.orbitStamp
-  local lives, smooth, varied = field.classLife, field.smooth, field.varied
-  local longest = field:longest()
-  local strength = self.rain.strength
-  local ring = self.ring
-
-  -- Cohorts: who holds which birth this redraw.
-  for age = 0, ring - 1 do
-    local birth = newest - age
-    local set = self.cohorts[birth % ring]
-    local drawn = birth >= 0 and age < longest
-    for _, c in pairs(set) do
-      camReady(c)
-      if c.birth ~= birth or not drawn or age >= lives[c.cls] then
-        camRelease(self, c)
-        c.birth = (drawn and age < lives[c.cls]) and birth or -1
-      end
-      c.count = 0
-    end
-    if drawn then
-      local lv = levelOf[birth] or {}
-      for k = 1, Field.CLASSES do lv[k] = Field.level(age, lives[k], smooth, varied) end
-      levelOf[birth] = lv
-    end
-  end
-
-  -- World-space planes (pivot-relative coordinates, +F on z) so blocks of
-  -- the grid can be tested with a few adds per plane: first 2x2x2 blocks,
-  -- then the buckets inside the blocks that pass.
-  local gx, gy, gz = grid.nx, grid.ny, grid.nz
-  local pad = font * 1.3          -- the newest glyphs slide up to one step
-  local fx, fy, fz = grid.dx / 2 + pad, grid.dy / 2 + pad, grid.dz / 2 + pad
-  local kx, ky, kz = grid.dx + pad, grid.dy + pad, grid.dz + pad
-  for p = 1, 6 do
-    local P, W = planes[p], nw[p]
-    local a, b, c = P[1], P[2], P[3]
-    local wx, wy, wz = a * R1 + b * R4 + c * R7, a * R2 + b * R5 + c * R8, a * R3 + b * R6 + c * R9
-    W[1], W[2], W[3] = wx, wy, wz
-    local ax, ay, az = wx < 0 and -wx or wx, wy < 0 and -wy or wy, wz < 0 and -wz or wz
-    W.d = P.d + c * F - wz * F + wx * grid.x0 + wy * grid.y0 + wz * grid.z0
-    W.fine = ax * fx + ay * fy + az * fz
-    W.block = ax * kx + ay * ky + az * kz
-    W.sx, W.sy, W.sz = wx * grid.dx, wy * grid.dy, wz * grid.dz
-  end
-  local W1, W2, W3, W4, W5, W6 = nw[1], nw[2], nw[3], nw[4], nw[5], nw[6]
-  local a1, a2, a3, a4, a5, a6 = W1.sx, W2.sx, W3.sx, W4.sx, W5.sx, W6.sx
-  local c1, c2, c3, c4, c5, c6 = W1.sy, W2.sy, W3.sy, W4.sy, W5.sy, W6.sy
-  local e1, e2, e3, e4, e5, e6 = W1.sz, W2.sz, W3.sz, W4.sz, W5.sz, W6.sz
-  local slots = field.slots
-  local ringN = field.ringN
-  local cohorts = self.cohorts
-
-  local examined = 0
-  -- How far each trail stage can reach and still clear the light floor.
-  local farthest = NEAR
-  for st = 1, 8 do
-    local r = FAR
-    if light > 0 then
-      local d = Field.stageMax(st, smooth) * font * F / light
-      if d < r then r = d end
-    end
-    reach[st] = r
-    if r > farthest then farthest = r end
-  end
-  local P6 = planes[6]
-  P6.d = farthest
-  local d6 = W6.d - FAR                       -- plane 6 without its far term
-  local tn = farthest > NEAR and Camera.tiles(R, field, planes, NEAR, farthest, tiles, self.shx, self.shy) or 0
-  local gpad = font * 1.3
-  local f1, f2, f3, f4, f5, f6 = W1.fine, W2.fine, W3.fine, W4.fine, W5.fine, W6.fine
-  for k = 1, tn do
-    local o = tiles[k]
-    local ox, oy, oz = o[1], o[2], o[3]
-    local id = cellId(o)
-    local tx, ty, tz = o[7], o[8], o[9]
-    local b1 = W1[1] * tx + W1[2] * ty + W1[3] * tz + W1.d + f1 + 0.5 * a1
-    local b2 = W2[1] * tx + W2[2] * ty + W2[3] * tz + W2.d + f2 + 0.5 * a2
-    local b3 = W3[1] * tx + W3[2] * ty + W3[3] * tz + W3.d + f3 + 0.5 * a3
-    local b4 = W4[1] * tx + W4[2] * ty + W4[3] * tz + W4.d + f4 + 0.5 * a4
-    local b5 = W5[1] * tx + W5[2] * ty + W5[3] * tz + W5.d + f5 + 0.5 * a5
-    local b6 = W6[1] * tx + W6[2] * ty + W6[3] * tz + d6 + f6 + 0.5 * a6
-    -- only the part of the grid inside the view's world bounds
-    local xlo = floor((tiles.minx - gpad - tx - grid.x0) / grid.dx)
-    local xhi = floor((tiles.maxx + gpad - tx - grid.x0) / grid.dx)
-    local ylo = floor((tiles.miny - gpad - ty - grid.y0) / grid.dy)
-    local yhi = floor((tiles.maxy + gpad - ty - grid.y0) / grid.dy)
-    local zlo = floor((tiles.minz - gpad - tz - grid.z0) / grid.dz)
-    local zhi = floor((tiles.maxz + gpad - tz - grid.z0) / grid.dz)
-    if xlo < 0 then xlo = 0 end; if xhi > gx - 1 then xhi = gx - 1 end
-    if ylo < 0 then ylo = 0 end; if yhi > gy - 1 then yhi = gy - 1 end
-    if zlo < 0 then zlo = 0 end; if zhi > gz - 1 then zhi = gz - 1 end
-    -- Each plane is linear in the bucket indices, so in every row of
-    -- buckets along x the ones in view form one interval.
-    for bz = zlo, zhi do
-      local zz = bz + 0.5
-      for by = ylo, yhi do
-        local yy = by + 0.5
-        local lo, hi = xlo, xhi
-        local v
-        v = b1 + yy * c1 + zz * e1
-        if a1 > 0 then local m = ceil(-v / a1); if m > lo then lo = m end elseif a1 < 0 then local m = floor(-v / a1); if m < hi then hi = m end elseif v < 0 then hi = -1 end
-        v = b2 + yy * c2 + zz * e2
-        if a2 > 0 then local m = ceil(-v / a2); if m > lo then lo = m end elseif a2 < 0 then local m = floor(-v / a2); if m < hi then hi = m end elseif v < 0 then hi = -1 end
-        v = b3 + yy * c3 + zz * e3
-        if a3 > 0 then local m = ceil(-v / a3); if m > lo then lo = m end elseif a3 < 0 then local m = floor(-v / a3); if m < hi then hi = m end elseif v < 0 then hi = -1 end
-        v = b4 + yy * c4 + zz * e4
-        if a4 > 0 then local m = ceil(-v / a4); if m > lo then lo = m end elseif a4 < 0 then local m = floor(-v / a4); if m < hi then hi = m end elseif v < 0 then hi = -1 end
-        v = b5 + yy * c5 + zz * e5
-        if a5 > 0 then local m = ceil(-v / a5); if m > lo then lo = m end elseif a5 < 0 then local m = floor(-v / a5); if m < hi then hi = m end elseif v < 0 then hi = -1 end
-        if lo <= hi then
-          local v6 = b6 + yy * c6 + zz * e6
-          local row = (bz * gy + by) * gx + 1
-          -- stages reach less far as they dim, so once one is out of
-          -- view here the dimmer ones are too
-          local inv = a6 ~= 0 and 1 / a6 or 0
-          local lastReach, slo, shi = -1, lo, hi
-          for st = 1, 8 do
-            local r = reach[st]
-            if r ~= lastReach then
-              lastReach, slo, shi = r, lo, hi
-              local w = v6 + r
-              if a6 > 0 then local m = ceil(-w * inv); if m > slo then slo = m end elseif a6 < 0 then local m = floor(-w * inv); if m < shi then shi = m end elseif w < 0 then shi = -1 end
-            end
-            if slo > shi then break end
-            local stageGrid = grids[st]
-            for bx = slo, shi do
-              local bucket = stageGrid[row + bx]
-              if bucket.count > 0 then
-                local births, ns = bucket.birth, bucket.n
-                examined = examined + bucket.count
-                for i = 1, bucket.count do
-                  local birth, n = births[i], ns[i]
-                  local lv = levelOf[birth]
-                  if lv then
-                    local s = slots[birth % ringN]
-                    local cls = s.cls[n]
-                    local level = lv[cls]
-                    local mf = s.f[n]
-                    local x, y, z = s.x[n], s.y[n], s.z[n] - F
-                    if birth == newest then x, y, z = x - s.dx[n] * back, y - s.dy[n] * back, z - s.dz[n] * back end
-                    local vz = R7 * x + R8 * y + R9 * z + F + oz
-                    if vz > NEAR and vz < FAR and level * mf * F >= light * vz then
-                      local scale = F / vz
-                      local size = mf * scale
-                      local px = cx0 + (R1 * x + R2 * y + R3 * z + ox) * scale
-                      if px + br * size >= rl and px + bl * size <= rr then
-                        local py = cy0 + (R4 * x + R5 * y + R6 * z + oy) * scale
-                        if py - bt * size <= rb and py - bb * size >= rt then
-                          local fade = frustum(vz, FAR)
-                          local alpha = floor(fade * s.a[n] * 64 + 0.5) / 64
-                          if alpha > 0 and level * fade * size >= light then
-                            local c = cohorts[birth % ring][cls] or self:cohort(birth % ring, cls)
-                            camReady(c)
-                            c.birth = birth
-                            local count = c.count + 1
-                            c.count = count
-                            local t = camTexture(self, c, n * 32768 + id)
-                            camPlace(self, c, t, px, py, size, alpha, s.glyph[n], s.r[n], s.g[n], s.b[n], stamp)
-                            c.spare[count] = t
-                          end
-                        end
-                      end
-                    end
-                  end
-                end
-              end
-            end
-          end
-        end
-      end
-    end
-  end
-  self.examined = examined
-
-  local total = 0
-  -- Finish each cohort: copies that left the view go back to the pool.
-  for age = 0, ring - 1 do
-    local birth = newest - age
-    for _, c in pairs(cohorts[birth % ring]) do
-      if c.byKey then
-        local act = c.active
-        for i = 1, c.nactive do
-          local t = act[i]
-          act[i] = nil
-          if t.stamp ~= stamp then
-            c.byKey[t.key] = nil
-            if not t.hidden then t:Hide(); t.hidden = true end
-            c.nfree = c.nfree + 1
-            c.free[c.nfree] = t
-          end
-        end
-        local count = c.count
-        c.active, c.spare, c.nactive = c.spare, act, count
-        -- spares beyond a few go back to the window's pool
-        local free = c.free
-        while c.nfree > Panel.SLACK do
-          give(self, free[c.nfree])
-          free[c.nfree] = nil
-          c.nfree = c.nfree - 1
-        end
-        self.live = self.live - c.n + count
-        c.n = count
-        total = total + count
-        local lv = levelOf[birth]
-        local a = (lv and c.birth == birth) and lv[c.cls] * strength or 0
-        if c.alpha ~= a then c.alpha = a; c:SetAlpha(a) end
-      end
-    end
-    levelOf[birth] = nil
-  end
-  -- Keep the work within `cap` (marks looked at + 3 per copy drawn) by
-  -- raising the light floor; ease it back when there is room.
-  local work = examined + 3 * total
-  self.work = work
-  local floorNow = self.light or LIGHT
-  if work > cap then
-    self.light = floorNow * 1.15
-  elseif floorNow > LIGHT and work < cap * 0.75 then
-    self.light = math.max(LIGHT, floorNow / 1.15)
-  end
-  return total
-end
-Panel.LIGHT = LIGHT
-
--- Back from a camera view to fixed drawing: cohorts start clean.
-function Panel:leaveOrbit()
-  for _, c in ipairs(self.list) do
-    if c.byKey then self:clearCohort(c) end
-  end
 end
 
 function Panel:destroy()

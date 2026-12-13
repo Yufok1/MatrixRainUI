@@ -18,11 +18,10 @@ local function loadCore()
   assert(loadfile("Core/Field.lua"))("MatrixRainUI", ns)
   assert(loadfile("Core/Glyphs.lua"))("MatrixRainUI", ns)
   assert(loadfile("Core/Steering.lua"))("MatrixRainUI", ns)
-  assert(loadfile("Core/Camera.lua"))("MatrixRainUI", ns)
   return ns
 end
 local core = loadCore()
-local Field, Steering, Camera = core.Field, core.Steering, core.Camera
+local Field, Steering = core.Field, core.Steering
 
 -- Field ------------------------------------------------------------------------
 test("same seed, same rain", function()
@@ -442,175 +441,6 @@ test("client: slash commands", function()
 end)
 
 
-test("camera: paths and rotation match Matrix Rain Omni's own code", function()
-  local pipe = io.popen("node tools/camera_ref.cjs 2>/dev/null")
-  local lines = 0
-  for line in pipe:lines() do
-    local v = {}
-    for w in line:gmatch("%S+") do v[#v + 1] = w end
-    local mode, t = v[1], tonumber(v[2])
-    local y, p, r = Camera.angles(mode, t)
-    near(y, tonumber(v[3]), 1e-9, mode .. " yaw"); near(p, tonumber(v[4]), 1e-9, mode .. " pitch"); near(r, tonumber(v[5]), 1e-9, mode .. " roll")
-    local R = Camera.rotation(y, p, r)
-    for i = 1, 9 do near(R[i], tonumber(v[5 + i]), 1e-9, mode .. " row " .. i) end
-    lines = lines + 1
-  end
-  pipe:close()
-  assert(lines == 18, "reference lines " .. lines)
-end)
-
-test("camera: speeds and the long-gap rule follow the reference clock", function()
-  local cam = Camera.new("gyroscope")
-  cam:advance(0.05); near(cam.time, 0.05 * 0.25, 1e-12, "gyroscope time")
-  cam:advance(0.2); near(cam.time, (0.05 + 0.1) * 0.25, 1e-12, "dt capped at 0.1")
-  cam:advance(0.3); near(cam.time, 0.15 * 0.25, 1e-12, "gap over 250 ms adds nothing")
-  local c2 = Camera.new("corkscrew"); c2:advance(0.1); near(c2.time, 0.1 * 0.75, 1e-12, "corkscrew rate")
-  local c3 = Camera.new("showcase"); c3:advance(0.1); near(c3.time, 0.1 * 2.5, 1e-12, "showcase rate")
-  local f = Camera.new("fixed"); f:advance(0.1); assert(f.time == 0 and not f:moving())
-end)
-
--- Every visible copy of the field under rotation R, found by trying every
--- lattice cell in a wide box (slow but sure).
-local function bruteCopies(field, R, p)
-  local rect = p.rect
-  local F, cx, cy = Field.FOCAL, p.view[1], p.view[2]
-  local box = core.Glyphs.box
-  local list = {}
-  for age = 0, field:longest() - 1 do
-    local s = field:slot(field.frame - 1 - age)
-    for n = 1, s.n do
-      local font = s.f[n]
-      if age < field.classLife[s.cls[n]] then
-      for ix = -6, 6 do for iy = -6, 6 do for iz = -9, 9 do
-        local x, y, z = s.x[n] - p.shx + ix * field.spanX, s.y[n] - p.shy + iy * field.spanY, s.z[n] + iz * Field.Z_SPAN - F
-        local vx = R[1] * x + R[2] * y + R[3] * z
-        local vy = R[4] * x + R[5] * y + R[6] * z
-        local vz = R[7] * x + R[8] * y + R[9] * z + F
-        local fa = math.min(1, math.max(0, (vz - Field.NEAR) / 40))
-        local fb = math.min(1, math.max(0, (vz - (Field.FAR - 300)) / 300))
-        local fade = fa * fa * (3 - 2 * fa) * (1 - fb * fb * (3 - 2 * fb))
-        if vz > Field.NEAR and vz < Field.FAR and math.floor(fade * s.a[n] * 64 + 0.5) > 0 then
-          local scale = F / vz
-          local size = font * scale
-          local px, py = cx + vx * scale, cy + vy * scale
-          if px + box[3] * size >= rect[1] and px + box[1] * size <= rect[3] and py - box[2] * size <= rect[4] and py - box[4] * size >= rect[2] then
-            list[#list + 1] = px
-          end
-        end
-      end end end
-      end
-    end
-  end
-  return list
-end
-
-test("camera: the window draws every copy the turned view can see, and only those", function()
-  local W, ns, f = boot()
-  ns.Rain.BUDGET = 1e9      -- the whole depth, as the original draws it
-  f.win:Show()
-  W.run(0.5, 60)
-  local p = ns.Rain.byWindow[f.win]
-  local field = ns.Rain.field
-  for _, case in ipairs({ { "gyroscope", 0 }, { "corkscrew", 4 }, { "gyroscope", 17 }, { "showcase", 55 } }) do
-    do
-      local mode, t = case[1], case[2]
-      local R = Camera.rotation(Camera.angles(mode, t))
-      local want = #bruteCopies(field, R, p)
-      p.light = 0
-      p:orbit(field.frame - 1, 1, R, 1e9)
-      assert(p.live == want, ("%s t=%s: %d vs %d"):format(mode, t, p.live, want))
-      assert(want > 0)
-    end
-  end
-end)
-
-test("camera: with no turn the camera view is the fixed view", function()
-  local W, ns, f = boot()
-  ns.Rain.BUDGET = 1e9      -- the whole depth, as the original draws it
-  f.win:Show()
-  W.run(0.5, 60)
-  local p = ns.Rain.byWindow[f.win]
-  local fixed = p.live
-  local field = ns.Rain.field
-  p.light = 0
-  p:orbit(field.frame - 1, 1, Camera.rotation(0, 0, 0), 1e9)
-  assert(p.live == fixed, p.live .. " vs " .. fixed)
-end)
-
-test("client: corkscrew and gyroscope turn the camera, glyphs stay square and upright", function()
-  for _, mode in ipairs({ "corkscrew", "gyroscope" }) do
-    local W, ns, f = boot()
-    SlashCmdList.MATRIXRAINUI("camera " .. mode)
-    assert(MatrixRainUIDB.camera == mode)
-    f.win:Show()
-    W.run(1, 60)
-    local p = ns.Rain.byWindow[f.win]
-    local cam = ns.Rain.camera
-    assert(cam.mode == mode and cam.time > 0)
-    -- every glyph drawn is square, unrotated, and where the camera puts it
-    local seen = 0
-    for _, c in ipairs(p.list) do
-      for k = 1, c.nactive or 0 do
-        local t = c.active[k]
-        assert(t._w == t._h, "square glyph")
-        assert(not t._rotation, "no texture rotation")
-        seen = seen + 1
-      end
-    end
-    assert(seen > 100, "copies " .. seen)
-    -- the same glyph lands somewhere else once the camera has turned
-    local R1 = { unpack(cam.R) }
-    local field = ns.Rain.field
-    local s = field:slot(field.frame - 5)
-    local function project(R, n)
-      local x, y, z = s.x[n], s.y[n], s.z[n] - 500
-      local vz = R[7] * x + R[8] * y + R[9] * z + 500
-      return (R[1] * x + R[2] * y + R[3] * z) * 500 / vz, vz
-    end
-    W.run(0.5, 60)
-    local moved = 0
-    for n = 1, s.n do
-      local a = project(R1, n)
-      local b = project(cam.R, n)
-      if math.abs(a - b) > 0.5 then moved = moved + 1 end
-    end
-    assert(moved > s.n / 2, "marks moved " .. moved .. " of " .. s.n)
-    SlashCmdList.MATRIXRAINUI("camera fixed")
-    W.run(0.2, 60)
-    local want = WANT(field, p)
-    assert(p.live == want, "back to fixed " .. p.live .. " vs " .. want)
-  end
-end)
-
-test("client: the turning camera keeps to its work budget, dropping the faintest first", function()
-  local W, ns, f = boot()
-  SlashCmdList.MATRIXRAINUI("camera gyroscope")
-  f.win:Show()
-  ns.Rain.ORBIT_WORK = 1e9
-  W.run(0.5, 60)
-  local p = ns.Rain.byWindow[f.win]
-  local full = p.live
-  ns.Rain.ORBIT_WORK = 2000
-  W.run(1.5, 60)
-  assert(p.work <= 2000 * 1.3, "work " .. p.work)
-  assert(p.live < full and p.live > 0, p.live .. " of " .. full)
-  -- what is left out is dim: every glyph still drawn clears the raised floor
-  local newest = ns.Rain.field.frame - 1
-  local field = ns.Rain.field
-  for _, c in ipairs(p.list) do
-    if c.birth >= 0 and c.nactive then
-      local lv = Field.level(newest - c.birth, field.classLife[c.cls], field.smooth, field.varied)
-      for k = 1, c.nactive do
-        local t = c.active[k]
-        assert(lv * t.edge * (t.fade + 1 / 128) >= p.light / 1.15 - 1e-6, "dim glyph kept")
-      end
-    end
-  end
-  -- the newest step is always drawn in full brightness first
-  local c0 = p.cohorts[newest % p.ring][1]
-  assert(c0.birth == newest and c0.n > 0)
-end)
-
 
 -- Quest and gossip windows as Blizzard builds them: quest text in a scroll
 -- frame several frames deep, gossip options as buttons with an icon and a
@@ -776,34 +606,6 @@ test("client: toward and away radiate from each window's own middle", function()
   near(p.shx, cx - ns.Rain.field.cx, 1e-9, "shift x")
 end)
 
-test("client: with the camera turning, toward stays toward on screen", function()
-  local W, ns, f = boot()
-  SlashCmdList.MATRIXRAINUI("camera gyroscope")
-  f.win:Show()
-  W.run(3, 30)
-  local R = ns.Rain.camera.R
-  for _, name in ipairs({ "toward", "away", "left", "right", "up", "down" }) do
-    ns.Rain.heldAxis = nil
-    local d = ns.Rain:worldDirection(name)
-    local v = Field.VEC[Field.INDEX[name]]
-    local a = Field.VEC[Field.INDEX[d]]
-    -- the chosen world axis, seen through the camera, is the closest of the six to what was asked
-    local best = -2
-    for k = 1, 6 do
-      local b = Field.VEC[k]
-      local vx = R[1] * b[1] + R[2] * b[2] + R[3] * b[3]
-      local vy = R[4] * b[1] + R[5] * b[2] + R[6] * b[3]
-      local vz = R[7] * b[1] + R[8] * b[2] + R[9] * b[3]
-      local dot = vx * v[1] + vy * v[2] + vz * v[3]
-      if dot > best then best = dot end
-    end
-    local ax = R[1] * a[1] + R[2] * a[2] + R[3] * a[3]
-    local ay = R[4] * a[1] + R[5] * a[2] + R[6] * a[3]
-    local az = R[7] * a[1] + R[8] * a[2] + R[9] * a[3]
-    near(ax * v[1] + ay * v[2] + az * v[3], best, 1e-9, name)
-  end
-end)
-
 test("client: Auto starts when idle, lets go on input and glides back; Cloud only inside Auto", function()
   local W, ns, f = boot()
   f.win:Show()
@@ -818,6 +620,14 @@ test("client: Auto starts when idle, lets go on input and glides back; Cloud onl
   MoveForwardStart(); W.speed = 7
   W.run(0.1, 30)
   assert(not R.auto.active, "input stops Auto")
+  -- the keys are the player's again at once: own direction, crisp turns,
+  -- the rain's pace follows the run
+  for _, k in ipairs({ "direction", "flow", "view", "palette", "chars", "pattern", "fade", "trails", "reverse" }) do
+    assert(R.live[k] == nil, k .. " is still Auto's")
+  end
+  assert(not R.organicTurn, "turns are crisp again")
+  local ms = math.max(1, 101 - R:value("speed")) / 1000
+  assert(math.abs(R:delay() - ms * R.steering:pace()) < 1e-9, "pace follows the run at once")
   W.run(6, 30)
   assert(not R.field:inCloud(), "no Cloud outside Auto")
   assert(R.field.direction == "toward")
@@ -832,6 +642,27 @@ test("client: Auto starts when idle, lets go on input and glides back; Cloud onl
   SlashCmdList.MATRIXRAINUI("auto off")
   W.run(1, 30)
   assert(not R.auto.active, "auto off: " .. tostring(R:get("auto")))
+end)
+
+test("client: autorun and running with both mouse buttons steer the rain and keep Auto away", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  local R = ns.Rain
+  -- the client hides speed, as on 16001
+  _G.GetUnitSpeed, _G.IsPlayerMoving = function() return nil end, function() return nil end
+  ToggleAutoRun()
+  W.run(R:get("idleDelay") + 3, 30)
+  assert(not R.auto.active, "Auto stays off while autorunning")
+  assert(R.field.direction == "toward", "autorun brings the rain toward you: " .. R.field.direction)
+  MoveBackwardStart(); W.run(0.5, 30); MoveBackwardStop()
+  W.run(0.5, 30)
+  assert(not R.steering.keys.autorun, "back ends autorun")
+  ToggleAutoRun(); W.run(0.3, 30); ToggleAutoRun()
+  assert(not R.steering.keys.autorun, "toggled off")
+  MoveAndSteerStart()
+  W.run(R:get("idleDelay") + 1, 30)
+  assert(not R.auto.active and R.field.direction == "toward", "mouse running steers")
+  MoveAndSteerStop()
 end)
 
 test("cloud: streams switched on while Cloud lets go start as rain, no error", function()
@@ -850,6 +681,71 @@ test("cloud: streams switched on while Cloud lets go start as rain, no error", f
   f:enterCloud(); f:leaveCloud()
   for _ = 1, 10 do f:step() end
   assert(not f:inCloud())
+end)
+
+test("cloud: letting go turns each head into rain where it is, with no jump back", function()
+  local f = Field.new({ width = 800, height = 450, seed = 5 })
+  f.stepSeconds = 0.035
+  f:setDensity(40)
+  for _ = 1, 20 do f:step() end
+  local before = {}
+  for k = 1, #f.active do local i = f.active[k]; before[i] = { f.X[i], f.Y[i], f.Z[i] } end
+  f:enterCloud()
+  for _ = 1, 60 do f:step() end
+  local at = {}
+  for i, h in pairs(f.cloud.heads) do at[i] = { h.x, h.y, h.z } end
+  f:setDirection("toward")
+  f:leaveCloud()
+  -- every step from here moves a head by at most what one step of the
+  -- swirl or of rain can: nothing snaps back
+  local most = 0
+  for k = 1, #f.active do
+    local i = f.active[k]
+    local v = math.sqrt(f.cloud.heads[i].vx ^ 2 + f.cloud.heads[i].vy ^ 2 + f.cloud.heads[i].vz ^ 2)
+    if v > most then most = v end
+  end
+  local limit = math.max(most, f.font / f.stepSeconds) * f.stepSeconds * 1.05 + 1e-6
+  local steps = 0
+  while f:inCloud() and steps < 40 do
+    local s = f:slot(f.frame)
+    f:step(); steps = steps + 1
+    for n = 1, s.n do
+      local d = math.sqrt(s.dx[n] ^ 2 + s.dy[n] ^ 2 + s.dz[n] ^ 2)
+      assert(d <= limit, ("a head moved %.1f in one step (limit %.1f)"):format(d, limit))
+    end
+  end
+  assert(not f:inCloud(), "released")
+  assert(steps * f.stepSeconds <= Field.RELEASE + 2 * f.stepSeconds, "released at once, in " .. steps .. " steps")
+  local moved = 0
+  for i, p in pairs(at) do
+    assert(f.dir[i] == Field.INDEX.toward, "stream " .. i .. " goes toward")
+    local b = before[i]
+    if b and (math.abs(f.X[i] - b[1]) > 1 or math.abs(f.Y[i] - b[2]) > 1) then moved = moved + 1 end
+  end
+  assert(moved > 0, "heads stay where the cloud took them, not back at their old places")
+end)
+
+test("client: walking forward in Cloud turns it into rain coming at you at once", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  local R = ns.Rain
+  R.auto.interval = 1
+  W.run(R:get("idleDelay") + 0.5, 30)
+  local t = 0
+  while R.auto.phase ~= "cloud" and t < 40 do W.run(1 / 30, 30); t = t + 1 / 30 end
+  W.run(1.5, 30)
+  assert(R.field:inCloud(), "in Cloud")
+  MoveForwardStart(); W.speed = 7
+  W.run(0.5, 30)
+  assert(not R.auto.active, "Auto let go")
+  assert(not R.field:inCloud(), "Cloud let go within half a second")
+  assert(R.field.direction == "toward", R.field.direction)
+  local field = R.field
+  for k = 1, #field.active do
+    local i = field.active[k]
+    assert(field.dir[i] == ns.Field.INDEX.toward or field.detour[i] > 0, "stream " .. i .. " comes toward you")
+  end
+  MoveForwardStop(); W.speed = 0
 end)
 
 test("client: moving at any moment of Cloud never errors", function()
@@ -973,8 +869,8 @@ test("client: a window keeps only about as many textures as it shows at its busi
     if os.getenv("DBG") and k % 6 == 0 then io.write(("start %d made %d live %d pool %d ring %d cohorts %d\n"):format(k, p.pool.made, p.live, p.pool.n, p.ring, #p.list)) end
     if p.live > most then most = p.live end
   end
-  for _, cmd in ipairs({ "trails varied", "font 14", "flow crossflow", "trails even", "font 8", "camera gyroscope",
-    "camera fixed", "trails varied", "font 12", "camera corkscrew", "view flat", "camera fixed", "view 3d" }) do
+  for _, cmd in ipairs({ "trails varied", "font 14", "flow crossflow", "trails even", "font 8", "view flat",
+    "trails varied", "font 12", "view 3d", "view flat", "view 3d" }) do
     SlashCmdList.MATRIXRAINUI(cmd)
     watch(2)
     if os.getenv("DBG") then io.write(("%-18s made %6d most %6d live %6d pool %6d\n"):format(cmd, p.pool.made, most, p.live, p.pool.n)) end
@@ -1118,7 +1014,7 @@ test("options: every setting is on the page, each choice list holds its default,
     W.run(0.1, 30)
   end
   for _, k in ipairs({ "enabled", "strength", "palette", "color", "drift", "pattern", "chars", "font", "direction", "flow", "reverse",
-    "speed", "density", "trails", "tmin", "tmax", "fade", "view", "camera", "auto", "idleDelay", "autoInterval", "cloud", "reactions" }) do
+    "speed", "density", "trails", "tmin", "tmax", "fade", "view", "auto", "idleDelay", "autoInterval", "cloud", "reactions" }) do
     assert(seen[k], k .. " is missing from the options page")
   end
   local pressed = 0
@@ -1155,6 +1051,74 @@ test("client: jumps, actions and casts react, and only when reactions are on", f
   assert(field.flares.n == before, ("no reactions when off: %d -> %d, setting %s"):format(before, field.flares.n, tostring(ns.Rain:get("reactions"))))
 end)
 
+test("view glide: a mark's light is the same at flat and just past it, so nothing pops", function()
+  local f = Field.new({ width = 800, height = 450, seed = 9 })
+  local rect, box = { -200, -200, 1000, 650 }, core.Glyphs.box
+  local function light(z, p)
+    local sum, n = 0, 0
+    f:copies(300, 200, z, rect, box, function(_, _, _, _, fade) sum = sum + fade; n = n + 1 end, 10, { f.cx, f.cy, p, Field.FAR })
+    return sum, n
+  end
+  for _, z in ipairs({ 37, 260, 499, 777 }) do
+    local flat = light(z, 0)
+    local just = light(z, 1e-4)
+    assert(math.abs(just - flat) < 0.01 * flat, ("z %d: flat %.3f, just past %.3f"):format(z, flat, just))
+    -- and it grows smoothly toward full 3D
+    local last = just
+    for k = 1, 20 do
+      local now = light(z, k / 20)
+      assert(now >= last - 1e-9, "light never drops on the way to 3D")
+      last = now
+    end
+  end
+end)
+
+test("client: flat and 3D glide into each other; drawn trails never jump", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  local R = ns.Rain
+  W.run(2, 30)
+  local p = R.byWindow[f.win]
+  local made = p.pool.made
+  SlashCmdList.MATRIXRAINUI("view flat")
+  assert(R.perspective == 1 and R.morph, "the glide starts")
+  local last = R.perspective
+  local frames, checked = 0, 0
+  while R.morph and frames < 400 do
+    -- where every glyph already drawn (not the newest) sits now
+    local before = {}
+    local newest = R.field.frame - 1
+    for _, c in ipairs(p.list) do
+      if c.birth ~= newest and c.birth >= 0 then
+        for n = 1, c.used do local t = c.textures[n]; if t._shown then before[t] = { t:rect() } end end
+      end
+    end
+    W.run(1 / 30, 30); frames = frames + 1
+    assert(math.abs(R.perspective - last) < 0.03, "the view moves a little each frame")
+    assert(R.perspective <= last + 1e-12, "toward flat only")
+    last = R.perspective
+    local frame = R.field.frame - 1
+    for t, r in pairs(before) do
+      if t._shown and t.owner and t.owner.birth ~= frame and t.owner.birth ~= newest then
+        local l, top = t:rect()
+        assert(l == r[1] and top == r[2], "a drawn trail glyph moved")
+        checked = checked + 1
+      end
+    end
+  end
+  assert(R.perspective == 0 and frames >= R.MORPH * 30 - 2, "took the whole glide: " .. frames)
+  assert(checked > 10000, "trail glyphs checked: " .. checked)
+  assert(p.pool.made <= made * 1.5 + 200, "no redraw of every window on the way")
+  SlashCmdList.MATRIXRAINUI("view 3d")
+  W.run(R.MORPH / 2, 30)
+  assert(R.perspective > 0.2 and R.perspective < 0.8, "half way back: " .. R.perspective)
+  -- turning back mid-glide starts from where it is
+  SlashCmdList.MATRIXRAINUI("view flat")
+  local mid = R.perspective
+  W.run(1 / 30, 30)
+  assert(math.abs(R.perspective - mid) < 0.03, "no jump when turned back")
+end)
+
 test("client: palettes, patterns, flows, characters and trails all reach the rain", function()
   local W, ns, f = boot()
   f.win:Show()
@@ -1164,6 +1128,7 @@ test("client: palettes, patterns, flows, characters and trails all reach the rai
     SlashCmdList.MATRIXRAINUI(cmd)
     W.run(0.3, 60)
   end
+  W.run(R.MORPH + 3, 30)
   local field = R.field
   assert(field.ink and field.pattern == "rainbow" and field.flow == "crossflow" and field.reverse)
   assert(field.varied and field.smooth and not field.depth and R.perspective == 0)
@@ -1181,15 +1146,16 @@ test("share codes: export, import, and the suite's own codes load", function()
   local Codec = (function() local n = {}; assert(loadfile("Core/Color.lua"))("M", n); assert(loadfile("Core/Codec.lua"))("M", n); return n.Codec end)()
   local set = { palette = "aurora", color = "#ff0080", drift = "lively", pattern = "harmonic", chars = "hex", custom = "",
     flow = "counterflow", direction = "up", reverse = true, speed = 70, density = 60, font = 12, trails = "varied", tmin = 20,
-    tmax = 60, fade = "smooth", smoothHeads = true, camera = "corkscrew", view = "3d", autoInterval = 15, cloud = false }
+    tmax = 60, fade = "smooth", smoothHeads = true, view = "3d", autoInterval = 15, cloud = false }
   local code = Codec.export(function(k) return set[k] end, "test")
   assert(code:match("^MR17%."), code:sub(1, 8))
   local back, why = Codec.import(code)
   assert(back, why)
   for _, k in ipairs({ "palette", "pattern", "chars", "flow", "direction", "reverse", "speed", "density", "font", "trails",
-    "tmin", "tmax", "fade", "camera", "view", "drift" }) do
+    "tmin", "tmax", "fade", "view", "drift" }) do
     assert(back[k] == set[k], k .. ": " .. tostring(back[k]) .. " vs " .. tostring(set[k]))
   end
+  assert(back.camera == nil, "turning camera views are gone")
   assert(not Codec.import("nonsense"))
   local W, ns = boot()
   assert(ns.Rain:importCode(code))

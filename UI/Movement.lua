@@ -56,6 +56,18 @@ function Movement.sample(dt)
       speed = 0
     end
   end
+  -- autorun can end without a call we hear (a click to move, a taxi):
+  -- once the game says the player is standing, it is over
+  if steering and steering.keys.autorun then
+    local known = Safe.call(GetUnitSpeed, "player")
+    if known == nil then known = Safe.plain(IsPlayerMoving and select(2, pcall(IsPlayerMoving))) end
+    if known == 0 or known == false then
+      Movement.still = (Movement.still or 0) + dt
+      if Movement.still > 0.5 then steering:press("autorun", false) end
+    else
+      Movement.still = 0
+    end
+  end
   local facing = Safe.call(GetPlayerFacing)
   if facing and lastFacing and dt > 0 then
     local delta = (facing - lastFacing + math.pi) % (2 * math.pi) - math.pi

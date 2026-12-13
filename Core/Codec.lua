@@ -175,7 +175,6 @@ local FLOW_IN = { directed = "single", counterflow = "counterflow", crossflow = 
 local SETS = { katakana = true, matrix = true, binary = true, hex = true, symbols = true, custom = true }
 local PATTERNS = { classic = true, rainbow = true, pentad = true, chaos = true, harmonic = true }
 local DIRS = { down = true, up = true, left = true, right = true, toward = true, away = true }
-local CAMS = { fixed = true, showcase = true, corkscrew = true, gyroscope = true }
 local DRIFT_OUT = { off = 100, gentle = 200, lively = 350, wild = 500 }
 
 local function clampInt(v, lo, hi, fallback)
@@ -197,7 +196,7 @@ function Codec.export(get, name)
     "v", 17, "name", (name or ""):sub(1, 60), "auto", obj("interval", get("autoInterval"), "program", obj(
       "order", "random",
       "appearances", obj("rain", obj("enabled", true, "min", 12, "max", 12), "cloud", obj("enabled", get("cloud") and true or false, "min", 5, "max", 5)),
-      "camera", obj("change", true, "allowed", obj("flat", true, "fixed", true, "showcase", true, "corkscrew", true, "gyroscope", true)),
+      "camera", obj("change", true, "allowed", obj("flat", true, "fixed", true, "showcase", false, "corkscrew", false, "gyroscope", false)),
       "flow", obj("change", true, "allowed", obj("directed", true, "counterflow", true, "crossflow", true)),
       "characters", obj("change", true, "allowed", obj("katakana", true, "matrix", true, "binary", true, "hex", true, "symbols", true, "custom", false)),
       "direction", obj("change", true, "allowed", obj("down", true, "right", true, "up", true, "left", true, "toward", true, "away", true)),
@@ -211,7 +210,7 @@ function Codec.export(get, name)
     "audio", obj("preset", P.name, "beatTurns", false, "fluctuation", DRIFT_OUT[get("drift")] or 100, "hueReact", 60,
       "saturationGain", 60, "brightnessDepth", 80, "spread", 0.8, "trebleHueRange", 16, "saturationFloor", P.satFloor,
       "brightnessMin", P.low, "brightnessMax", P.high),
-    "camera", obj("enabled", get("view") ~= "flat", "mode", get("camera"), "yaw", 0, "pitch", 0, "roll", 0,
+    "camera", obj("enabled", get("view") ~= "flat", "mode", "fixed", "yaw", 0, "pitch", 0, "roll", 0,
       "speeds", obj("showcase", 25, "corkscrew", 25, "gyroscope", 25), "continuous", false),
     "render", obj("quality", "balanced", "sharp", true, "smooth", get("smoothHeads") and true or false, "glow", 15, "contrast", 100),
     "trails", obj("enabled", get("trails") == "varied", "stepped", get("fade") ~= "smooth",
@@ -251,7 +250,6 @@ function Codec.import(code)
     out.drift = a.fluctuation >= 425 and "wild" or a.fluctuation >= 275 and "lively" or a.fluctuation >= 150 and "gentle" or "off"
   end
   if type(c.enabled) == "boolean" then out.view = c.enabled and "3d" or "flat" end
-  if CAMS[c.mode] then out.camera = c.mode end
   if type(tr.enabled) == "boolean" then out.trails = tr.enabled and "varied" or "even" end
   if type(tr.stepped) == "boolean" then out.fade = tr.stepped and "stepped" or "smooth" end
   out.tmin = clampInt(tr.minimum, 12, 160, nil)

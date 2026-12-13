@@ -24,7 +24,7 @@ Auto.RETURN = 2             -- seconds to glide back to the player's settings
 Auto.RAIN_TIME, Auto.CLOUD_TIME = 12, 5
 Auto.SIZES = { 14, 16, 18, 20 }
 Auto.BUDGET, Auto.BUDGET_FLAT = 6000, 10000
-Auto.FAMILIES = { "direction", "direction", "flow", "camera", "depth", "palette", "pace", "density", "size",
+Auto.FAMILIES = { "direction", "direction", "flow", "depth", "palette", "pace", "density", "size",
   "characters", "pattern", "tails", "reverse" }
 Auto.NUMBERS = { font = true, density = true, speed = true, hueShift = true }
 
@@ -87,20 +87,11 @@ function Auto:route(family)
     local target = self:pick(flow == "single" and { "counterflow", "crossflow" } or flow == "counterflow" and { "single", "crossflow" } or { "single", "counterflow" })
     if (flow == "single" and target == "crossflow") or (flow == "crossflow" and target == "single") then add("flow", "counterflow") end
     add("flow", target)
-  elseif family == "camera" then
-    if flat then return self:route("depth") end
-    local cam = h.get("camera")
-    local choices = {}
-    for _, c in ipairs({ "fixed", "showcase", "corkscrew", "gyroscope" }) do if c ~= cam then choices[#choices + 1] = c end end
-    if cam ~= "fixed" then add("camera", "fixed") end
-    local target = self:pick(choices)
-    if target ~= "fixed" then add("camera", target) end
   elseif family == "depth" then
     if flat then
       add("view", "3d")
     else
       if not PLANAR[dir] then add("direction", self:pick({ "down", "right", "up", "left" })) end
-      if h.get("camera") ~= "fixed" then add("camera", "fixed") end
       add("view", "flat")
     end
   elseif family == "palette" then
@@ -186,8 +177,9 @@ function Auto:start(cloud)
   for k in pairs(self.glides) do self.glides[k] = nil end
 end
 
--- Let go: Cloud returns, numbers glide back, everything else goes back to
--- the player's setting with the reference's staggered turns.
+-- Let go: Cloud turns into rain where it is, numbers glide back, and
+-- everything else is the player's own setting again at once, so the
+-- movement keys steer the rain the moment they are pressed.
 function Auto:stop()
   if not self.active then return end
   self.active = false
@@ -197,7 +189,8 @@ function Auto:stop()
   for _, key in ipairs(self.host.KEYS) do
     local base = self.host.base(key)
     if Auto.NUMBERS[key] then self:glide(key, base, Auto.RETURN)
-    elseif self.host.get(key) ~= base then self.host.set(key, base, true) end
+    elseif self.host.reset then self.host.reset(key)
+    elseif self.host.get(key) ~= base then self.host.set(key, base, false) end
   end
 end
 

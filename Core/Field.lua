@@ -439,6 +439,16 @@ local function plan(self, i)
   turn(self, i, want, self.organic)
 end
 
+-- Per-step speed of stream i under the current pattern (the reference's
+-- pattern renderers each advance drops their own way).
+local function paceOf(self, i)
+  local p = self.pattern
+  if p == "pentad" then return 0.5 + self.random() * 0.5
+  elseif p == "chaos" then return 0.2 + self.random() * 1.5
+  elseif p == "harmonic" then return 0.8 end
+  return self.speed[i]
+end
+
 -- Cloud's flow field: the curl of three slow waves, so the heads swirl
 -- without ever bunching up. Units: world units per second.
 Field.CLOUD_SPEED = 360
@@ -468,22 +478,32 @@ end
 
 -- Cloud (rain-cloud.js): the heads leave the lattice carrying their own
 -- velocity, ease over 0.8 s into the swirl, and draw trails as they go;
--- their old rain trails fade untouched. Returning replays the first two
--- seconds of each path backward, so every head lands where it left.
-Field.CLOUD_ENTRY = 2
+-- their old rain trails fade untouched.
+--
+-- Letting go: each head keeps the place it has reached and turns, over
+-- RELEASE seconds, from its swirl into plain rain going the way the rain
+-- goes now (toward you if you walk forward). Nothing jumps back to where it
+-- was: the heads carry on from where they are, and the swirl's trails fade
+-- behind them as rain trails do.
+Field.RELEASE = 0.35
 function Field:enterCloud()
   if self.cloud then
-    if self.cloud.returning then self.cloud.returning = false end
+    if self.cloud.returning then
+      -- caught again while letting go: swirl on from where each head is
+      self.cloud.returning = false
+      self.cloud.age = 0
+      for _, h in pairs(self.cloud.heads) do h.late = nil; h.ex, h.ey, h.ez = h.vx, h.vy, h.vz end
+    end
     return false
   end
-  local c = { age = 0, returning = false, heads = {}, tape = {}, times = {} }
+  local c = { age = 0, returning = false, heads = {} }
   local step = self.stepSeconds
   for k = 1, #self.active do
     local i = self.active[k]
     local v = VEC[self.dir[i]]
     local speed = self.font * self.speed[i] / step
-    c.heads[i] = { x = self.X[i], y = self.Y[i], z = self.Z[i], hx = self.X[i], hy = self.Y[i], hz = self.Z[i],
-      vx = v[1] * speed, vy = v[2] * speed, vz = v[3] * speed, ex = v[1] * speed, ey = v[2] * speed, ez = v[3] * speed, tape = {} }
+    c.heads[i] = { x = self.X[i], y = self.Y[i], z = self.Z[i],
+      vx = v[1] * speed, vy = v[2] * speed, vz = v[3] * speed, ex = v[1] * speed, ey = v[2] * speed, ez = v[3] * speed }
   end
   self.cloud = c
   return true
@@ -494,32 +514,9 @@ function Field:leaveCloud()
   if not c or c.returning then return false end
   c.returning = true
   c.back = 0
-  c.length = max(0.05, min(Field.CLOUD_ENTRY, c.age))
-  for _, h in pairs(c.heads) do
-    local tape = h.tape
-    local last = tape[#tape] or { h.hx, h.hy, h.hz }
-    h.ox, h.oy, h.oz = h.x - last[1], h.y - last[2], h.z - last[3]
-  end
+  c.length = Field.RELEASE
+  for _, h in pairs(c.heads) do h.sx, h.sy, h.sz = h.vx, h.vy, h.vz end
   return true
-end
-
--- Position on a head's recorded path `seconds` after it left.
-local function pathAt(c, h, seconds)
-  local tape = h.tape
-  if #tape == 0 then return h.hx, h.hy, h.hz end
-  local pos = seconds / c.dt0
-  if pos <= 0 then
-    local p = tape[1]
-    local f = pos + 1
-    if f < 0 then f = 0 end
-    return h.hx + (p[1] - h.hx) * f, h.hy + (p[2] - h.hy) * f, h.hz + (p[3] - h.hz) * f
-  end
-  local k = floor(pos)
-  if k >= #tape then local p = tape[#tape]; return p[1], p[2], p[3] end
-  local f = pos - k
-  local a, b = tape[k] or { h.hx, h.hy, h.hz }, tape[k + 1]
-  if k == 0 then a = { h.hx, h.hy, h.hz } end
-  return a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f
 end
 
 local function cloudMove(self, i)
@@ -528,18 +525,19 @@ local function cloudMove(self, i)
   if not h then
     local v = VEC[self.dir[i]]
     local speed = self.font * self.speed[i] / self.stepSeconds
-    h = { x = self.X[i], y = self.Y[i], z = self.Z[i], hx = self.X[i], hy = self.Y[i], hz = self.Z[i],
-      vx = v[1] * speed, vy = v[2] * speed, vz = v[3] * speed, ex = v[1] * speed, ey = v[2] * speed, ez = v[3] * speed, tape = {}, late = c.age }
+    h = { x = self.X[i], y = self.Y[i], z = self.Z[i],
+      vx = v[1] * speed, vy = v[2] * speed, vz = v[3] * speed, ex = v[1] * speed, ey = v[2] * speed, ez = v[3] * speed, late = c.age }
     c.heads[i] = h
   end
   local dt = self.stepSeconds
   local x, y, z = h.x, h.y, h.z
   if c.returning then
-    local t = min(1, c.back / c.length)
-    local mix = 1 - smoothstep(t)
-    local when = c.length * (1 - t)
-    local px, py, pz = pathAt(c, h, when)
-    h.x, h.y, h.z = px + h.ox * mix, py + h.oy * mix, pz + h.oz * mix
+    -- from the swirl it had into rain going the way the rain goes now
+    local m = smoothstep(min(1, (c.back + dt) / c.length))
+    local want = VEC[self:desired(i)]
+    local speed = self.font * paceOf(self, i) / dt
+    local rx, ry, rz = want[1] * speed, want[2] * speed, want[3] * speed
+    h.vx, h.vy, h.vz = h.sx + (rx - h.sx) * m, h.sy + (ry - h.sy) * m, h.sz + (rz - h.sz) * m
   else
     local age = c.age - (h.late or 0)
     local tx, ty, tz = cloudFlow(self, x, y, z, self.time / 1000)
@@ -555,18 +553,21 @@ local function cloudMove(self, i)
       local follow = 1 - math.exp(-dt * 9)
       h.vx, h.vy, h.vz = h.vx + (tx - h.vx) * follow, h.vy + (ty - h.vy) * follow, h.vz + (tz - h.vz) * follow
     end
-    h.x, h.y, h.z = x + h.vx * dt, y + h.vy * dt, z + h.vz * dt
-    if age <= Field.CLOUD_ENTRY + 1e-9 then h.tape[#h.tape + 1] = { h.x, h.y, h.z } end
   end
+  h.x, h.y, h.z = x + h.vx * dt, y + h.vy * dt, z + h.vz * dt
   return x, y, z, h.x - x, h.y - y, h.z - z
 end
 
+-- Each head becomes a plain rain head where it is, going the way it was
+-- released into; its last move is kept, so its next glyph slides on from
+-- the last one.
 local function finishCloud(self)
   local c = self.cloud
+  local sx, sy, ZSPAN, ZMIN = self.spanX, self.spanY, Field.Z_SPAN, Field.Z_MIN
   for i, h in pairs(c.heads) do
-    self.X[i], self.Y[i], self.Z[i] = h.hx, h.hy, h.hz
-    self.lastX[i], self.lastY[i], self.lastZ[i] = h.hx, h.hy, h.hz
-    self.PX[i], self.PY[i], self.PZ[i] = 0, 0, 0
+    self.X[i], self.Y[i], self.Z[i] = wrap(h.x, sx), wrap(h.y, sy), wrap(h.z, ZSPAN, ZMIN)
+    local d = self:desired(i)
+    self.dir[i], self.detour[i], self.delay[i], self.forkLeft[i] = d, 0, nil, 0
   end
   self.cloud = nil
 end
@@ -613,16 +614,6 @@ local function inkOf(self, i)
   return self.r, self.g, self.b
 end
 Field.inkOf = inkOf
-
--- Per-step speed of stream i under the current pattern (the reference's
--- pattern renderers each advance drops their own way).
-local function paceOf(self, i)
-  local p = self.pattern
-  if p == "pentad" then return 0.5 + self.random() * 0.5
-  elseif p == "chaos" then return 0.2 + self.random() * 1.5
-  elseif p == "harmonic" then return 0.8 end
-  return self.speed[i]
-end
 
 -- One character step: every active stream stamps a glyph at its head, then
 -- the head advances one character (scaled by the stream's speed).
@@ -805,6 +796,10 @@ end
 -- is sharing its work among many windows). visit(sx, sy, size, depth,
 -- frustumAlpha) gets the glyph's baseline origin; depth is the mark's true
 -- depth.
+-- While the view glides between flat and 3D (0 < p < 1) every depth layer
+-- but the one nearest focus fades in over the first LAYER_IN of the glide,
+-- so at p = 0 it is exactly the flat sheet and nothing pops as it grows.
+Field.LAYER_IN = 0.3
 function Field:copies(x, y, z, rect, bounds, visit, font, view)
   local F, near, far = Field.FOCAL, Field.NEAR, Field.FAR
   local cx, cy, p = self.cx, self.cy, 1
@@ -815,11 +810,15 @@ function Field:copies(x, y, z, rect, bounds, visit, font, view)
   local rl, rt, rr, rb = rect[1], rect[2], rect[3], rect[4]
   local visited = 0
   local iz0, iz1 = ceil((near - z) / Field.Z_SPAN), floor((far - z) / Field.Z_SPAN)
+  -- the layer nearest focus: all there is of the rain when flat
+  local izF = floor((F - z) / Field.Z_SPAN + 0.5)
+  if izF < iz0 then izF = iz0 elseif izF > iz1 then izF = iz1 end
+  local others = 1
   if p <= 0 then
-    -- flat: every depth lands on the same spot; draw the one nearest focus
-    local iz = floor((F - z) / Field.Z_SPAN + 0.5)
-    if iz < iz0 then iz = iz0 elseif iz > iz1 then iz = iz1 end
-    iz0, iz1 = iz, iz
+    iz0, iz1 = izF, izF
+  elseif p < Field.LAYER_IN then
+    local u = p / Field.LAYER_IN
+    others = u * u * (3 - 2 * u)
   end
   for iz = iz0, iz1 do
     local depth = z + iz * Field.Z_SPAN
@@ -836,6 +835,7 @@ function Field:copies(x, y, z, rect, bounds, visit, font, view)
         local b = (depth - (far - 300)) / 300
         b = b < 0 and 0 or (b > 1 and 1 or b)
         fade = fade * (1 - b * b * (3 - 2 * b))
+        if iz ~= izF then fade = fade * others end
       end
       if fade > 0 then
         -- screen x = cx + (x + ix*spanX)*scale; glyph spans [x+bl*size, x+br*size]

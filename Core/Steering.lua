@@ -35,7 +35,7 @@ function Steering:clear()
   for k in pairs(self.keys) do self.keys[k] = nil end
 end
 
-local FLOW = { forward = "toward", back = "away", left = "right", right = "left", turnleft = "right", turnright = "left",
+local FLOW = { forward = "toward", autorun = "toward", back = "away", left = "right", right = "left", turnleft = "right", turnright = "left",
   mouseturnleft = "right", mouseturnright = "left" }
 
 -- Movement keys come first: the most recently pressed of forward, back and
@@ -43,7 +43,7 @@ local FLOW = { forward = "toward", back = "away", left = "right", right = "left"
 -- the rain sideways. Turns count only while no movement key is held. With
 -- nothing pressed but the character still moving (autorun, click to move,
 -- a taxi), the rain comes toward you.
-local MOVE = { forward = true, back = true, left = true, right = true }
+local MOVE = { forward = true, autorun = true, back = true, left = true, right = true }
 function Steering:want()
   local best, latest, turn, turnAt = nil, -1, nil, -1
   for key, order in pairs(self.keys) do
