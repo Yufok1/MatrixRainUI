@@ -9,6 +9,7 @@
 local _, ns = ...
 ns = ns or {}
 
+local Safe = ns.Safe
 local Inputs = {}
 ns.Inputs = Inputs
 
@@ -44,14 +45,17 @@ function Inputs.attach(handler)
       report.jump = true
     end
     if type(_G.UseAction) == "function" then
-      hooksecurefunc("UseAction", function(slot) handler.action("ACTION" .. tostring(slot), "hook") end)
+      hooksecurefunc("UseAction", function(slot)
+        slot = Safe.number(slot)
+        handler.action(slot and ("ACTION" .. slot) or "ACTION", "hook")
+      end)
       report.action = true
     end
   end
   report.keyboard = Inputs.keyboard(handler)
   local ev = CreateFrame("Frame")
   ev:RegisterEvent("UNIT_SPELLCAST_SENT")
-  ev:SetScript("OnEvent", function(_, _, unit) if unit == "player" then handler.cast() end end)
+  ev:SetScript("OnEvent", function(_, _, unit) if Safe.string(unit) == "player" then handler.cast() end end)
   Inputs.report = report
   return report
 end
@@ -67,8 +71,8 @@ function Inputs.keyboard(handler)
   f:EnableKeyboard(true)
   local held = {}
   f:SetScript("OnKeyDown", function(_, key)
-    local action = GetBindingAction(key, true) or ""
-    if action == "" then return end
+    local action = Safe.string(Safe.string(key) and GetBindingAction(key, true))
+    if not action or action == "" then return end
     held[key] = action
     if MOVES[action] then handler.move(MOVES[action], true, "key")
     elseif action == "JUMP" then handler.jump("key")

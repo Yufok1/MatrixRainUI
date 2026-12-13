@@ -2,10 +2,11 @@
 ## AllowLoadGameType: forever
 ## Title: MatrixRainUI
 ## Notes: Matrix Rain Omni's rain on black behind Blizzard's menus and windows, steered by how you move.
-## Version: 0.3.1
+## Version: 0.3.2
 ## License: MIT
 ## SavedVariables: MatrixRainUIDB
 
+Core\Safe.lua
 Core\Color.lua
 Core\Field.lua
 Core\Glyphs.lua

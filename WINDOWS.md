@@ -1,4 +1,4 @@
-# What MatrixRainUI does to each window (0.3.1)
+# What MatrixRainUI does to each window (0.3.2)
 
 Rule: only decorative backdrop art goes black (parchment, stone, wood, the
 frame's backdrop and the race or class art behind a model). Anything you read
@@ -71,6 +71,16 @@ Blizzard's bag windows with their own, so their bags get no rain.
 In game: `/mrui art` lists the art hidden in each open window, `/mrui text`
 lists any text still too dark, `/mrui leave` leaves the open windows as
 Blizzard draws them (again to undo).
+
+## Fixed in 0.3.2
+
+- The Forever client hides some values from addons (secret values), your
+  run speed among them. 0.3.1 compared the speed and stopped the rain; 0.3.0
+  failed on it every frame. Every value the rain reads from the game (speed,
+  facing, window and text sizes, text colors, text, alpha, event arguments)
+  is now checked first. A hidden value is skipped: without speed the
+  movement keys steer the rain, without facing mouse turns are left out, and
+  text or art whose details are hidden is left as Blizzard draws it.
 
 ## Fixed in 0.3.1
 

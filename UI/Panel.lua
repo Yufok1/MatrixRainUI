@@ -14,6 +14,7 @@
 -- line up there.
 local _, ns = ...
 ns = ns or {}
+local Safe = ns.Safe
 
 local Field, Glyphs, Camera = ns.Field, ns.Glyphs, ns.Camera
 local floor, ceil = math.floor, math.ceil
@@ -164,7 +165,7 @@ end
 -- low a level shares its level with the glyphs (only its hidden background
 -- art and its own title text sit there).
 function Panel:levels()
-  local level = self.window:GetFrameLevel()
+  local level = Safe.method(1, self.window, "GetFrameLevel") or self.windowLevel or 1
   if level == self.windowLevel then return end
   self.windowLevel = level
   local back = level >= 2 and level - 2 or 0
@@ -180,10 +181,11 @@ end
 function Panel:measure()
   self:levels()
   local f = self.frame
-  local left, top, right, bottom = f:GetLeft(), f:GetTop(), f:GetRight(), f:GetBottom()
-  if not (left and top and right and bottom) then return false end
+  local left, top, right, bottom = Safe.rect(f)
+  local scale = Safe.method(1, f, "GetEffectiveScale")
+  if not (left and top and right and bottom and scale) then return false end
   local field = self.rain.field
-  local k = self.rain:pixelsPerUnit(f:GetEffectiveScale())
+  local k = self.rain:pixelsPerUnit(scale)
   local H = field.height
   local r = self.rect
   local changed = self.k ~= k or r[1] ~= left * k or r[2] ~= H - top * k or r[3] ~= right * k or r[4] ~= H - bottom * k
@@ -397,9 +399,10 @@ function Panel:setQuiet(texts)
   local boxes = { n = 0 }
   for i = 1, texts and #texts or 0 do
     local fs = texts[i]
-    local l, t, r, b = fs:GetLeft(), fs:GetTop(), fs:GetRight(), fs:GetBottom()
-    if l and t and r and b and r > l and t > b then
-      local k = rain:pixelsPerUnit(fs:GetEffectiveScale()) * ratio
+    local l, t, r, b = Safe.rect(fs)
+    local scale = Safe.method(1, fs, "GetEffectiveScale")
+    if l and t and r and b and scale and r > l and t > b then
+      local k = rain:pixelsPerUnit(scale) * ratio
       boxes.n = boxes.n + 1
       boxes[boxes.n] = { floor(l * k - pad), floor(H * ratio - t * k - pad), ceil(r * k + pad), ceil(H * ratio - b * k + pad) }
     end

@@ -59,6 +59,12 @@ function Steering:want()
   return "down"
 end
 
+-- Is a movement key (not a turn) held?
+function Steering:moving()
+  for key in pairs(self.keys) do if MOVE[key] then return true end end
+  return false
+end
+
 -- Advance by dt seconds; returns the direction to show.
 function Steering:update(dt, speed)
   self.speed = speed or 0

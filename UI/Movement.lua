@@ -4,6 +4,7 @@
 local _, ns = ...
 ns = ns or {}
 
+local Safe = ns.Safe
 local Movement = {}
 ns.Movement = Movement
 
@@ -43,9 +44,19 @@ end
 -- Called every frame; returns the player's speed in yards per second.
 function Movement.sample(dt)
   local steering = Movement.steering
-  local speed = 0
-  if GetUnitSpeed then speed = GetUnitSpeed("player") or 0 end
-  local facing = GetPlayerFacing and GetPlayerFacing()
+  -- The client may hide speed and facing (secret values). Without speed
+  -- the movement keys still steer; without facing mouse turns are left out.
+  local speed = Safe.call(GetUnitSpeed, "player")
+  if not speed then
+    local moving = IsPlayerMoving and select(2, pcall(IsPlayerMoving))
+    moving = Safe.plain(moving)
+    if moving == true or (moving == nil and steering and steering:moving()) then
+      speed = steering and steering.RUN or 7
+    else
+      speed = 0
+    end
+  end
+  local facing = Safe.call(GetPlayerFacing)
   if facing and lastFacing and dt > 0 then
     local delta = (facing - lastFacing + math.pi) % (2 * math.pi) - math.pi
     local rate = delta / dt

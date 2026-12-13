@@ -4,6 +4,7 @@ ns = ns or {}
 
 local Field, Steering, Panel, Windows, Movement, Camera = ns.Field, ns.Steering, ns.Panel, ns.Windows, ns.Movement, ns.Camera
 local Color, Auto, Inputs, Codec = ns.Color, ns.Auto, ns.Inputs, ns.Codec
+local Safe = ns.Safe
 local floor, max, min, sin, exp, abs = math.floor, math.max, math.min, math.sin, math.exp, math.abs
 
 local Rain = { panels = {}, byWindow = {}, visible = {}, nVisible = 0, live = {} }
@@ -56,7 +57,7 @@ Rain.DEDUPE = 0.05         -- one press reaches us by hook and by key: count it 
 local function say(msg) print("|cff00ff41MatrixRainUI|r: " .. msg) end
 Rain.say = say
 
-local function now() return GetTime and GetTime() or 0 end
+local function now() return Safe.call(GetTime) or 0 end
 
 -- Saved setting.
 function Rain:get(key)
@@ -85,9 +86,13 @@ end
 -- resolution.
 function Rain:screenSize()
   local w, h
-  if GetPhysicalScreenSize then w, h = GetPhysicalScreenSize() end
+  if GetPhysicalScreenSize then
+    local ok, a, b = pcall(GetPhysicalScreenSize)
+    if ok then w, h = Safe.number(a), Safe.number(b) end
+  end
   if not (w and h and w > 0 and h > 0) then
-    local sw, sh = GetScreenWidth and GetScreenWidth() or 1024, GetScreenHeight and GetScreenHeight() or 768
+    local sw, sh = Safe.call(GetScreenWidth) or 1024, Safe.call(GetScreenHeight) or 768
+    if sw <= 0 or sh <= 0 then sw, sh = 1024, 768 end
     h = 1080
     w = h * sw / sh
   end
@@ -103,7 +108,7 @@ function Rain:ensureField()
   local w, h, ratio = self:screenSize()
   self.ratio = ratio
   if not self.field then
-    self.field = Field.new({ width = w, height = h, seed = floor((GetTime and GetTime() or os.time()) * 1000) })
+    self.field = Field.new({ width = w, height = h, seed = floor((Safe.call(GetTime) or os.time()) * 1000) })
     self.steering = Steering.new()
     Movement.steering = self.steering
     self.camera = Camera.new("fixed")
@@ -585,7 +590,7 @@ function Rain:probe()
   say(("screen %dx%d field pixels, %d columns, %d on"):format(self.field.width, self.field.height, self.field.columns, #self.field.active))
   local rep = Inputs.report or {}
   say(("inputs: %d movement hooks, jump %s, actions %s, keys %s, facing %s, speed %s"):format(rep.hooks or 0, rep.jump and "yes" or "no",
-    rep.action and "yes" or "no", rep.keyboard and "yes" or "no", GetPlayerFacing and tostring(GetPlayerFacing() ~= nil) or "no",
+    rep.action and "yes" or "no", rep.keyboard and "yes" or "no", GetPlayerFacing and tostring(Safe.call(GetPlayerFacing) ~= nil) or "no",
     GetUnitSpeed and "yes" or "no"))
   local any = false
   for _, p in ipairs(self.panels) do
@@ -593,7 +598,8 @@ function Rain:probe()
       any = true
       local c = p.counts or { textures = 0, text = 0 }
       say(("%s: strata %s level %d, rain level %d/%d, %d copies, %d backgrounds hidden, %d texts lightened"):format(
-        p.window.mruiName or "?", p.window:GetFrameStrata(), p.window:GetFrameLevel(), p.frame:GetFrameLevel(),
+        p.window.mruiName or "?", Safe.string(p.window:GetFrameStrata()) or "?", Safe.method(1, p.window, "GetFrameLevel") or -1,
+        Safe.method(1, p.frame, "GetFrameLevel") or -1,
         p.rainLevel or 0, p.live, c.textures, c.text))
     end
   end

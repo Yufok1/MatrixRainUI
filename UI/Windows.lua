@@ -8,6 +8,8 @@
 -- the rain is turned off.
 local _, ns = ...
 ns = ns or {}
+local Safe = ns.Safe
+local num, str = Safe.number, Safe.string
 
 local Windows = {}
 ns.Windows = Windows
@@ -80,7 +82,7 @@ Windows.KEPT_SHARE = 0.25      -- a kept-name texture or frame below this share 
                                -- wallpaper covers more of a window than any mark or icon does
 
 local function share(region, area)
-  local w, h = region:GetWidth(), region:GetHeight()
+  local w, h = Safe.size(region)
   if not (w and h) or area <= 0 then return nil end
   return (w * h) / area
 end
@@ -152,8 +154,10 @@ Windows.hidden, Windows.lightened, Windows.shadowed = hidden, lightened, shadowe
 Windows.LIGHTNESS = 0.86
 Windows.SATURATION = 0.40
 local function luma(r, g, b) return 0.299 * r + 0.587 * g + 0.114 * b end
+-- Only plain colors are judged: a color the client keeps secret is left as it is.
 local function dark(r, g, b)
-  return r ~= nil and luma(r, g, b) < 0.40
+  r, g, b = num(r), num(g), num(b)
+  return r ~= nil and g ~= nil and b ~= nil and luma(r, g, b) < 0.40
 end
 Windows.dark = dark
 
@@ -183,10 +187,8 @@ end
 
 local function shade(fs)
   if shadowed[fs] or not fs.SetShadowColor then return end
-  local x, y = 0, 0
-  if fs.GetShadowOffset then x, y = fs:GetShadowOffset() end
-  local r, g, b, a = 0, 0, 0, 0
-  if fs.GetShadowColor then r, g, b, a = fs:GetShadowColor() end
+  local x, y = Safe.method(2, fs, "GetShadowOffset")
+  local r, g, b, a = Safe.method(4, fs, "GetShadowColor")
   shadowed[fs] = { x or 0, y or 0, r or 0, g or 0, b or 0, a or 0 }
   if (x or 0) == 0 and (y or 0) == 0 then fs:SetShadowOffset(1, -1) end
   fs:SetShadowColor(0, 0, 0, 1)
@@ -194,9 +196,10 @@ end
 
 -- Lighten one font string if its current color is dark. Returns 1 if it did.
 local function fix(fs)
-  local r, g, b, a = fs:GetTextColor()
+  local r, g, b, a = Safe.method(4, fs, "GetTextColor")
   if not dark(r, g, b) then return 0 end
-  lightened[fs] = { r, g, b, a or 1 }
+  a = a or 1
+  lightened[fs] = { r, g, b, a }
   guard = true
   local lr, lg, lb = Windows.light(r, g, b)
   fs:SetTextColor(lr, lg, lb, a or 1)
@@ -213,6 +216,7 @@ local function fixHtml(html)
   for _, kind in ipairs(HTML_TYPES) do
     local ok, r, g, b, a = pcall(html.GetTextColor, html, kind)
     if ok and dark(r, g, b) then
+      a = num(a) or 1
       lightened[html] = lightened[html] or {}
       lightened[html][kind] = { r, g, b, a or 1 }
       local lr, lg, lb = Windows.light(r, g, b)
@@ -263,9 +267,9 @@ Windows.READING = {
 }
 
 local function hasText(region)
-  if not region:IsVisible() then return false end
-  local text = region.GetText and region:GetText()
-  return type(text) == "string" and text:find("%S") ~= nil
+  if Safe.plain(region:IsVisible()) ~= true then return false end
+  local text = region.GetText and str(region:GetText())
+  return text ~= nil and text:find("%S") ~= nil
 end
 
 -- A texture is background art when it is large next to the window, or sits
@@ -273,9 +277,9 @@ end
 local function isBackground(tex, area)
   local part = share(tex, area)
   if not part then return false end
-  if part < Windows.KEPT_SHARE and kept(tex:GetName()) then return false end
-  if tex.GetBlendMode and tex:GetBlendMode() == "ADD" then return false end   -- glows and highlights
-  local layer = tex:GetDrawLayer()
+  if part < Windows.KEPT_SHARE and kept(str(tex:GetName())) then return false end
+  if tex.GetBlendMode and str(tex:GetBlendMode()) == "ADD" then return false end   -- glows and highlights
+  local layer = str(tex:GetDrawLayer())
   if layer == "BACKGROUND" then return part >= 0.02 end
   if layer == "HIGHLIGHT" or layer == "OVERLAY" then return false end
   return part >= 0.10
@@ -303,19 +307,19 @@ local function scan(frame, area, depth, own, counts, textOnly)
         -- controls keep their art
       elseif hidden[region] == nil then
         if isBackground(region, area) then
-          hidden[region] = region:GetAlpha()
+          hidden[region] = Safe.method(1, region, "GetAlpha") or 1
           region:SetAlpha(0)
           counts.textures = counts.textures + 1
-          if counts.names then counts.names[#counts.names + 1] = region:GetName() or ((frame:GetName() or "?") .. " art") end
+          if counts.names then counts.names[#counts.names + 1] = str(region:GetName()) or ((str(frame:GetName()) or "?") .. " art") end
         end
-      elseif region:GetAlpha() > 0 then
+      elseif (Safe.method(1, region, "GetAlpha") or 1) > 0 then
         region:SetAlpha(0)   -- Blizzard faded it back in
       end
     elseif rkind == "FontString" then
       watch(region, rkind)
       counts.text = counts.text + fix(region)
       if counts.texts and hasText(region) then
-        local multi = region.GetNumLines and region:GetNumLines() > 1
+        local multi = (Safe.method(1, region, "GetNumLines") or 1) > 1
         if counts.reading or multi then counts.texts[#counts.texts + 1] = region end
       end
     end
@@ -324,7 +328,7 @@ local function scan(frame, area, depth, own, counts, textOnly)
   local children = { frame:GetChildren() }
   for i = 1, #children do
     local child = children[i]
-    local name = child:GetName()
+    local name = str(child:GetName())
     if (name == nil or isBlizzard(name)) and not Windows.SKIP[name or ""] then
       -- inside a window, a map or other picture keeps its art; its text is still made readable
       local ckind = child:GetObjectType()
@@ -339,7 +343,7 @@ end
 function Windows.blacken(window, own)
   active = true
   local counts = { textures = 0, text = 0, texts = {}, names = {}, reading = Windows.READING[window.mruiName or ""] }
-  local w, h = window:GetWidth(), window:GetHeight()
+  local w, h = Safe.size(window)
   if w and h and w > 0 and h > 0 then scan(window, w * h, 0, own, counts, false) end
   return counts
 end
@@ -353,9 +357,9 @@ function Windows.inspect(window)
       if region:GetObjectType() == "FontString" and hasText(region) then
         out.shown = out.shown + 1
         if lightened[region] then out.fixed = out.fixed + 1 end
-        local r, g, b = region:GetTextColor()
+        local r, g, b = Safe.method(3, region, "GetTextColor")
         if dark(r, g, b) and #out.dark < 3 then
-          out.dark[#out.dark + 1] = ("%s (%.2f %.2f %.2f)"):format(region:GetName() or (frame:GetName() or "?") .. " text", r, g, b)
+          out.dark[#out.dark + 1] = ("%s (%.2f %.2f %.2f)"):format(str(region:GetName()) or (str(frame:GetName()) or "?") .. " text", r, g, b)
         end
       end
     end
@@ -372,7 +376,7 @@ function Windows.hiddenIn(window)
   local out = {}
   local function walk(frame, depth)
     for _, region in ipairs({ frame:GetRegions() }) do
-      if hidden[region] ~= nil then out[#out + 1] = region:GetName() or ((frame:GetName() or "?") .. " art") end
+      if hidden[region] ~= nil then out[#out + 1] = str(region:GetName()) or ((str(frame:GetName()) or "?") .. " art") end
     end
     if depth < TEXT_DEPTH then
       for _, child in ipairs({ frame:GetChildren() }) do walk(child, depth + 1) end
@@ -385,10 +389,10 @@ end
 -- A window as big as the screen is a scene around the world, not a menu.
 Windows.FULL_SCREEN = 0.85
 function Windows.fullScreen(window)
-  local w, h = window:GetWidth(), window:GetHeight()
-  local sw, sh = UIParent and UIParent:GetWidth(), UIParent and UIParent:GetHeight()
+  local w, h = Safe.size(window)
+  local sw, sh = Safe.size(UIParent)
   if not (w and h and sw and sh) or sw <= 0 or sh <= 0 then return false end
-  local scale = (window:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1)
+  local scale = (Safe.method(1, window, "GetEffectiveScale") or 1) / (Safe.method(1, UIParent, "GetEffectiveScale") or 1)
   return w * h * scale * scale >= Windows.FULL_SCREEN * sw * sh
 end
 

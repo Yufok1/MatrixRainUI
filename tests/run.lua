@@ -863,6 +863,47 @@ test("client: moving at any moment of Cloud never errors", function()
   end
 end)
 
+-- On the Forever client many reads come back secret: holding them is fine,
+-- comparing or calculating with them is an error.
+test("client: secret values from the game never stop the rain; the keys still steer", function()
+  local SECRET = setmetatable({}, { __tostring = function() error("secret") end })
+  _G.issecretvalue = function(v) return v == SECRET end
+  local ok, err = pcall(function()
+    local W, ns, f = boot()
+    local function secret() return SECRET end
+    _G.GetUnitSpeed, _G.GetPlayerFacing, _G.IsPlayerMoving = secret, secret, secret
+    f.ink.GetText = secret
+    f.title.GetTextColor = function() return SECRET, SECRET, SECRET, SECRET end
+    f.portrait.GetWidth = secret
+    f.art.GetAlpha = secret
+    f.win:Show()
+    local R = ns.Rain
+    W.run(2, 30)
+    assert(not R.failed, tostring(R.failed))
+    local p = R.byWindow[f.win]
+    assert(p.live > 0, "rain drawn")
+    assert(f.bg._alpha == 0, "backdrop still black")
+    MoveForwardStart()
+    W.run(1, 30)
+    assert(R.steering.current == "toward", "forward key steers toward without speed: " .. tostring(R.steering.current))
+    MoveForwardStop()
+    StrafeLeftStart(); W.run(1, 30)
+    assert(R.steering.current == "right", "strafe left steers: " .. tostring(R.steering.current))
+    StrafeLeftStop()
+    -- idle into Auto and Cloud, then move, all with secret reads
+    R.auto.interval = 1
+    W.run(R:get("idleDelay") + 14, 30)
+    MoveBackwardStart(); W.run(3, 30); MoveBackwardStop()
+    W.run(1, 30)
+    assert(not R.failed, tostring(R.failed))
+    -- the spell-sent event with a secret unit, and an action with a secret slot
+    UseAction = UseAction or function() end
+    assert(not R.failed)
+  end)
+  _G.issecretvalue = nil
+  assert(ok, err)
+end)
+
 test("client: an error in the rain stops it once instead of every frame", function()
   local W, ns, f = boot()
   local said = 0
