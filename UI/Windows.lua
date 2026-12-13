@@ -144,6 +144,7 @@ local hidden = {}      -- texture -> alpha it had
 local lightened = {}   -- fontstring or html -> color Blizzard last asked for
 local shadowed = {}    -- fontstring -> { x, y, r, g, b, a } shadow it had
 local watched = {}     -- text whose SetTextColor / SetFontObject we follow
+local inked = {}       -- fontstring -> { Blizzard's text, the text with its ink lightened }
 local guard = false
 local active = false   -- true while windows are blackened
 Windows.hidden, Windows.lightened, Windows.shadowed = hidden, lightened, shadowed
@@ -208,6 +209,46 @@ local function fix(fs)
   return 1
 end
 
+-- Some text carries its ink inside the words: quest titles in a quest
+-- giver's list are written "|cff000000Title|r" (Blizzard's
+-- NORMAL_QUEST_DISPLAY), black whatever the font's own color is. Each dark
+-- color code in the text is swapped for the same light ink fix() uses.
+local function hex(v) return string.format("%02x", math.floor(v * 255 + 0.5)) end
+local function lightCode(r, g, b)
+  if not dark(r, g, b) then return nil end
+  local lr, lg, lb = Windows.light(r, g, b)
+  return "|cff" .. hex(lr) .. hex(lg) .. hex(lb)
+end
+function Windows.lightenCodes(text)
+  local out = text:gsub("|c(%x%x)(%x%x)(%x%x)(%x%x)", function(a, r, g, b)
+    local code = lightCode(tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255)
+    return code or ("|c" .. a .. r .. g .. b)
+  end)
+  out = out:gsub("|cn([%w_]+):", function(name)
+    local c = rawget(_G, name)
+    if type(c) == "table" and c.GetRGB then
+      local ok, r, g, b = pcall(c.GetRGB, c)
+      local code = ok and lightCode(r, g, b)
+      if code then return code end
+    end
+    return "|cn" .. name .. ":"
+  end)
+  return out
+end
+local function fixCodes(fs)
+  if not fs or not fs.GetText then return 0 end
+  local text = str(fs:GetText())
+  if not text or not text:find("|c", 1, true) then return 0 end
+  local new = Windows.lightenCodes(text)
+  if new == text then return 0 end
+  inked[fs] = { text, new }
+  guard = true
+  fs:SetText(new)
+  shade(fs)
+  guard = false
+  return 1
+end
+
 -- SimpleHTML (books, letters, some quest text) keeps one color per text type.
 local HTML_TYPES = { "P", "H1", "H2", "H3" }
 local function fixHtml(html)
@@ -241,6 +282,16 @@ local function onColor(fs)
   if guard or not active then return end
   fix(fs)
 end
+local function onText(fs)
+  if guard or not active then return end
+  fixCodes(fs)
+end
+-- A button's own SetText / SetFormattedText fills its label without going
+-- through the label's methods, so the button is followed too.
+local function onButtonText(button)
+  if guard or not active then return end
+  fixCodes(button:GetFontString())
+end
 local function onHtmlColor(html)
   if guard or not active then return end
   fixHtml(html)
@@ -255,6 +306,8 @@ local function watch(region, kind)
   else
     hooksecurefunc(region, "SetTextColor", onColor)
     if region.SetFontObject then hooksecurefunc(region, "SetFontObject", onColor) end
+    if region.SetText then hooksecurefunc(region, "SetText", onText) end
+    if region.SetFormattedText then hooksecurefunc(region, "SetFormattedText", onText) end
   end
 end
 
@@ -293,6 +346,11 @@ local ART_DEPTH, TEXT_DEPTH = 6, 16
 local function scan(frame, area, depth, own, counts, textOnly)
   if frame == own or frame.mruiOwn then return end
   local kind = frame:GetObjectType()
+  if frame.GetFontString and frame.SetFormattedText and not watched[frame] and hooksecurefunc then
+    watched[frame] = true
+    hooksecurefunc(frame, "SetText", onButtonText)
+    hooksecurefunc(frame, "SetFormattedText", onButtonText)
+  end
   if kind == "SimpleHTML" then
     watch(frame, kind)
     counts.text = counts.text + fixHtml(frame)
@@ -317,7 +375,7 @@ local function scan(frame, area, depth, own, counts, textOnly)
       end
     elseif rkind == "FontString" then
       watch(region, rkind)
-      counts.text = counts.text + fix(region)
+      counts.text = counts.text + fix(region) + fixCodes(region)
       if counts.texts and hasText(region) then
         local multi = (Safe.method(1, region, "GetNumLines") or 1) > 1
         if counts.reading or multi then counts.texts[#counts.texts + 1] = region end
@@ -424,6 +482,10 @@ function Windows.restore()
     else
       for kind, k in pairs(c) do pcall(fs.SetTextColor, fs, kind, k[1], k[2], k[3], k[4]) end
     end
+  end
+  for fs, t in pairs(inked) do
+    inked[fs] = nil
+    if str(fs:GetText()) == t[2] then fs:SetText(t[1]) end
   end
   for fs, sh in pairs(shadowed) do
     shadowed[fs] = nil

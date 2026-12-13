@@ -95,6 +95,7 @@ function FontString:SetTextColor(r, g, b, a) count(); self._color = { r, g, b, a
 function FontString:GetTextColor() local c = self._color; return c[1], c[2], c[3], c[4] end
 function FontString:SetText(text) count(); self._text = text end
 function FontString:GetText() return self._text end
+function FontString:SetFormattedText(fmt, ...) count(); self._text = fmt:format(...) end
 function FontString:GetNumLines() return self._lines or 1 end
 function FontString:SetFontObject(font) count(); self._font = font; if font and font._color then self._color = { unpack(font._color) } end end
 function FontString:SetShadowOffset(x, y) self._shadow = self._shadow or { 0, 0, 0, 0, 0, 0 }; self._shadow[1], self._shadow[2] = x, y end
@@ -138,6 +139,11 @@ end
 function Frame:SetShadowOffset() end
 function Frame:SetShadowColor() end
 function Frame:GetText() return self._text end
+-- Buttons fill their label inside the client, not through the label's own methods.
+function Frame:SetFontString(fs) self._fs = fs end
+function Frame:GetFontString() return self._fs end
+function Frame:SetText(text) count(); if self._fs then self._fs._text = text end; self._text = text end
+function Frame:SetFormattedText(fmt, ...) self:SetText(fmt:format(...)) end
 function Frame:SetFrameLevel(l) count(); self._level = l end
 function Frame:GetFrameLevel() return self._level end
 function Frame:GetFrameStrata() local f = self; while f do if f._strata then return f._strata end f = f._parent end return "MEDIUM" end

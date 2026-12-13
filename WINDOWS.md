@@ -1,4 +1,4 @@
-# What MatrixRainUI does to each window (0.3.4)
+# What MatrixRainUI does to each window (0.3.5)
 
 Rule: only decorative backdrop art goes black (parchment, stone, wood, the
 frame's backdrop and the race or class art behind a model). Anything you read
@@ -71,6 +71,15 @@ Blizzard's bag windows with their own, so their bags get no rain.
 In game: `/mrui art` lists the art hidden in each open window, `/mrui text`
 lists any text still too dark, `/mrui leave` leaves the open windows as
 Blizzard draws them (again to undo).
+
+## Fixed in 0.3.5
+
+- Quest titles in a quest giver's list (the rows with the ! and ? marks)
+  were invisible. Blizzard writes their black ink inside the text itself
+  ("|cff000000Title|r"), so the font's color, which MatrixRainUI already
+  lightened, didn't matter. Dark color codes inside any text in a
+  blackened window are now swapped for the same light ink, also when the
+  list is filled again, and put back when the rain is turned off.
 
 ## Changed in 0.3.4
 

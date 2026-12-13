@@ -525,6 +525,50 @@ test("text: gossip options on buttons and a greeting filled later are readable",
   assert(luma(x.greeting) > 0.75, "picked up on the next look")
 end)
 
+test("text: quest titles in a quest giver's list, black inside the text, are readable", function()
+  local W, ns, f = boot({ extra = textWindows })
+  local x = f.extra
+  local NORMAL_QUEST_DISPLAY = "|cff000000%s|r"
+  local TRIVIAL_QUEST_DISPLAY = "|cff000000%s (low level)|r"
+  _G.BLACK_FONT_COLOR = { GetRGB = function() return 0, 0, 0 end }
+  -- the list's buttons are made and filled after the window shows, the way the ScrollBox does
+  x.gossip:Show()
+  W.run(0.2, 60)
+  local rows = {}
+  for k, fmt in ipairs({ NORMAL_QUEST_DISPLAY, TRIVIAL_QUEST_DISPLAY }) do
+    local b = W.CreateFrame("Button", nil, x.gossip)
+    b:SetSize(300, 16); b:SetPoint("TOPLEFT", x.gossip, "TOPLEFT", 30, -220 - 20 * k)
+    local icon = b:CreateTexture(nil, "BACKGROUND"); icon:SetSize(16, 16); icon:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+    local fs = b:CreateFontString(nil, "ARTWORK"); fs._color = { 1, 0.82, 0, 1 }
+    fs:SetSize(280, 14); fs:SetPoint("TOPLEFT", b, "TOPLEFT", 20, 0)
+    b:SetFontString(fs)
+    rows[k] = { button = b, fs = fs, icon = icon, fmt = fmt }
+  end
+  W.run(0.3, 60)
+  rows[1].button:SetFormattedText(rows[1].fmt, "The Fargodeep Mine")
+  rows[2].button:SetFormattedText(rows[2].fmt, "Kobold Candles")
+  local named = x.gossip:CreateFontString(nil, "ARTWORK"); named._color = { 1, 1, 1, 1 }
+  named:SetSize(280, 14); named:SetPoint("TOPLEFT", x.gossip, "TOPLEFT", 30, -300)
+  W.run(0.6, 60)
+  -- the same rows filled again, as when the window is opened a second time
+  rows[1].button:SetFormattedText(rows[1].fmt, "A Threat Within")
+  named:SetText("|cnBLACK_FONT_COLOR:Elwynn|r Forest")
+  for _, r in ipairs(rows) do
+    local text = r.fs:GetText()
+    assert(not text:lower():find("|cff000000", 1, true), "still black: " .. text)
+    local hexc = text:match("|cff(%x%x%x%x%x%x)")
+    local v = tonumber(hexc:sub(1, 2), 16) / 255
+    assert(v > 0.75, "light ink: " .. hexc)
+    assert(r.icon._alpha == 1, "the ? icon stays")
+  end
+  assert(rows[1].fs:GetText():find("A Threat Within", 1, true), "the newest title")
+  assert(rows[2].fs:GetText():find("Kobold Candles (low level)", 1, true))
+  assert(not named:GetText():find("|cn", 1, true), "named black ink lightened: " .. named:GetText())
+  ns.Rain:set("enabled", false)
+  assert(rows[1].fs:GetText() == "|cff000000A Threat Within|r", "put back as Blizzard wrote it: " .. rows[1].fs:GetText())
+  _G.BLACK_FONT_COLOR = nil
+end)
+
 test("text: books in SimpleHTML are lightened", function()
   local W, ns, f = boot({ extra = textWindows })
   local x = f.extra
