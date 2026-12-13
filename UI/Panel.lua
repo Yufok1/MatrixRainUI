@@ -153,17 +153,44 @@ local function position(self, c, t, px, py, size)
     left = floor(px * ratio + BOX[1] * s + 0.5)
     top = floor(py * ratio - BOX[2] * s + 0.5)
   end
+  local cell = edge
   edge = edge / unit
   if t.edge ~= edge then
     t:SetSize(edge, edge)
     t.edge = edge
   end
+  t.sx, t.sy, t.sw = left, top, cell
   local ox, oy = (left - rect[1] * ratio) / unit, -(top - rect[2] * ratio) / unit
   if t.ox ~= ox or t.oy ~= oy then
     t:SetPoint("TOPLEFT", c, "TOPLEFT", ox, oy)
     t.ox, t.oy = ox, oy
   end
   return lod
+end
+
+-- Behind text the rain is kept dim (Panel:setQuiet): a glyph whose middle
+-- falls inside one of the panel's quiet boxes (screen pixels) shows at DIM.
+Panel.DIM = 0.22
+local function quietAt(self, t)
+  local q = self.quiet
+  if not q or q.n == 0 then return 1 end
+  local x, y = t.sx + t.sw * 0.5, t.sy + t.sw * 0.5
+  for i = 1, q.n do
+    local b = q[i]
+    if x >= b[1] and x <= b[3] and y >= b[2] and y <= b[4] then return Panel.DIM end
+  end
+  return 1
+end
+
+local function setFade(self, t, fade)
+  t.base = fade
+  local q = self.quiet
+  local a = fade
+  if q and q.n > 0 then a = fade * quietAt(self, t) end
+  if t.fade ~= a then
+    t:SetAlpha(a)
+    t.fade = a
+  end
 end
 
 -- Place copy number n of cohort c.
@@ -190,10 +217,7 @@ local function place(self, c, n, px, py, size, depth, fade, glyph, r, g, b)
     t:SetVertexColor(r, g, b)
     t.r, t.g, t.b = r, g, b
   end
-  if t.fade ~= fade then
-    t:SetAlpha(fade)
-    t.fade = fade
-  end
+  setFade(self, t, fade)
   if n > c.used then t:Show() end
   return t
 end
@@ -259,9 +283,70 @@ function Panel:slide(birth, phase)
           t:SetTexCoord(uv[1], uv[2], uv[3], uv[4])
           t.uv = uv
         end
+        setFade(self, t, t.base or 1)
       end
     end
   end
+end
+
+-- Text boxes the rain stays dim behind: `texts` are font strings (and
+-- SimpleHTML frames) from Windows.blacken. Each becomes a box in screen
+-- pixels, padded a little; boxes that touch are joined, so a block of
+-- lines gets one calm area. Glyphs already drawn are updated at once.
+Panel.QUIET_PAD = 6
+local function sameBoxes(a, b)
+  if a.n ~= b.n then return false end
+  for i = 1, a.n do
+    local x, y = a[i], b[i]
+    for k = 1, 4 do if x[k] ~= y[k] then return false end end
+  end
+  return true
+end
+
+function Panel:setQuiet(texts)
+  local rain = self.rain
+  local ratio, H = rain.ratio, rain.field.height
+  local pad = self.QUIET_PAD * ratio
+  local boxes = { n = 0 }
+  for i = 1, texts and #texts or 0 do
+    local fs = texts[i]
+    local l, t, r, b = fs:GetLeft(), fs:GetTop(), fs:GetRight(), fs:GetBottom()
+    if l and t and r and b and r > l and t > b then
+      local k = rain:pixelsPerUnit(fs:GetEffectiveScale()) * ratio
+      boxes.n = boxes.n + 1
+      boxes[boxes.n] = { floor(l * k - pad), floor(H * ratio - t * k - pad), ceil(r * k + pad), ceil(H * ratio - b * k + pad) }
+    end
+  end
+  -- join boxes that touch or overlap until none do
+  local joined = true
+  while joined do
+    joined = false
+    for i = 1, boxes.n do
+      local a = boxes[i]
+      for j = boxes.n, i + 1, -1 do
+        local b = boxes[j]
+        if a[1] <= b[3] and b[1] <= a[3] and a[2] <= b[4] and b[2] <= a[4] then
+          a[1], a[2] = math.min(a[1], b[1]), math.min(a[2], b[2])
+          a[3], a[4] = math.max(a[3], b[3]), math.max(a[4], b[4])
+          table.remove(boxes, j)
+          boxes.n = boxes.n - 1
+          joined = true
+        end
+      end
+    end
+  end
+  local old = self.quiet or { n = 0 }
+  if sameBoxes(old, boxes) then return false end
+  self.quiet = boxes
+  for i = 0, RING - 1 do
+    local c = self.cohorts[i]
+    local list = c.textures
+    for n = 1, math.max(c.used, c.made or 0) do
+      local t = list[n]
+      if t and t.sx then setFade(self, t, t.base or 1) end
+    end
+  end
+  return true
 end
 
 -- A step's glyphs are gone once they are LIFE steps old. Their textures stay
@@ -388,10 +473,7 @@ local function camPlace(self, c, t, px, py, size, fade, glyph, r, g, b, stamp)
     t:SetVertexColor(r, g, b)
     t.r, t.g, t.b = r, g, b
   end
-  if t.fade ~= fade then
-    t:SetAlpha(fade)
-    t.fade = fade
-  end
+  setFade(self, t, fade)
   if t.stamp == nil or t.hidden then t:Show(); t.hidden = false end
   t.stamp = stamp
 end

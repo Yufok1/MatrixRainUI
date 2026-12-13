@@ -182,6 +182,7 @@ local function boot(opts)
   local W = require("wow")
   W.screenW, W.screenH = opts.w or 1920, opts.h or 1080
   W.print = function() end
+  _G.MatrixRainUIDB = nil
   W.install()
   -- A character sheet: background art, a model frame with its own backdrop,
   -- an item slot button with an icon, dark parchment text, a title.
@@ -206,12 +207,13 @@ local function boot(opts)
   local foreignBg = foreign:CreateTexture(nil, "BACKGROUND"); foreignBg:SetAllPoints(foreign)
   UIPanelWindows.SomeAddonWindow = {}
   win:Hide()
+  local extra = opts.extra and opts.extra(W) or {}
   local ns = W.load(".")
   local events = ns.Rain.events
   events:fire("ADDON_LOADED", "MatrixRainUI")
   events:fire("PLAYER_LOGIN")
   return W, ns, { win = win, bg = bg, art = art, portrait = portrait, title = title, ink = ink, modelBg = modelBg, icon = icon,
-    otherBg = otherBg, foreignBg = foreignBg }
+    otherBg = otherBg, foreignBg = foreignBg, extra = extra }
 end
 _G.BOOT = boot
 
@@ -242,7 +244,7 @@ test("client: background art goes black, controls and text stay", function()
   -- off puts everything back
   ns.Rain:set("enabled", false)
   assert(f.bg._alpha == 1 and f.art._alpha == 1 and f.modelBg._alpha == 1)
-  near(f.ink._color[1], 0.18, 1e-9, "ink back")
+  near(f.ink._color[1], 0.2, 1e-9, "ink back as Blizzard last set it")
   ns.Rain:set("enabled", true)
   assert(f.bg._alpha == 0)
 end)
@@ -533,6 +535,145 @@ test("client: the turning camera keeps to its work budget, dropping the faintest
   -- the newest step is always drawn in full brightness first
   local c0 = p.cohorts[newest % 41]
   assert(c0.birth == newest and c0.n > 0)
+end)
+
+
+-- Quest and gossip windows as Blizzard builds them: quest text in a scroll
+-- frame several frames deep, gossip options as buttons with an icon and a
+-- label, greeting text filled after the window shows, a book in SimpleHTML.
+local function textWindows(W)
+  local INK = { 0.18, 0.12, 0.06, 1 }
+  local QuestFont = { _color = INK }
+  local quest = W.CreateFrame("Frame", "QuestFrame", W.UIParent)
+  quest:SetSize(384, 512); quest:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 420, -116); quest._level = 5
+  local qbg = quest:CreateTexture(nil, "BACKGROUND"); qbg:SetAllPoints(quest)
+  local panel = W.CreateFrame("Frame", "QuestFrameDetailPanel", quest); panel:SetAllPoints(quest)
+  local scroll = W.CreateFrame("ScrollFrame", "QuestDetailScrollFrame", panel)
+  scroll:SetSize(300, 400); scroll:SetPoint("TOPLEFT", quest, "TOPLEFT", 30, -80)
+  local child = W.CreateFrame("Frame", "QuestDetailScrollChildFrame", scroll); child:SetAllPoints(scroll)
+  local info = W.CreateFrame("Frame", "QuestInfoFrame", child); info:SetAllPoints(child)
+  local inner = W.CreateFrame("Frame", nil, info); inner:SetAllPoints(info)
+  local deeper = W.CreateFrame("Frame", nil, inner); deeper:SetAllPoints(inner)
+  local title = deeper:CreateFontString("QuestInfoTitleHeader", "ARTWORK")
+  title:SetSize(280, 18); title:SetPoint("TOPLEFT", scroll, "TOPLEFT", 0, 0); title._color = { 0, 0, 0, 1 }
+  local body = deeper:CreateFontString("QuestInfoDescriptionText", "ARTWORK")
+  body:SetSize(280, 120); body:SetPoint("TOPLEFT", scroll, "TOPLEFT", 0, -30); body._color = { 1, 1, 1, 1 }; body._lines = 8
+  local accept = W.CreateFrame("Button", "QuestFrameAcceptButton", quest)
+  accept:SetSize(100, 22); accept:SetPoint("TOPLEFT", quest, "TOPLEFT", 20, -480)
+  local acceptArt = accept:CreateTexture(nil, "BACKGROUND"); acceptArt:SetAllPoints(accept)
+  local acceptText = accept:CreateFontString(nil, "ARTWORK"); acceptText._color = { 1, .82, 0, 1 }
+
+  local gossip = W.CreateFrame("Frame", "GossipFrame", W.UIParent)
+  gossip:SetSize(384, 512); gossip:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 820, -116); gossip._level = 5
+  local gbg = gossip:CreateTexture(nil, "BACKGROUND"); gbg:SetAllPoints(gossip)
+  local greet = W.CreateFrame("Frame", nil, gossip); greet:SetAllPoints(gossip)
+  local box = W.CreateFrame("Frame", nil, greet); box:SetAllPoints(greet)
+  local target = W.CreateFrame("Frame", nil, box); target:SetAllPoints(box)
+  local option = W.CreateFrame("Button", nil, target)
+  option:SetSize(300, 16); option:SetPoint("TOPLEFT", gossip, "TOPLEFT", 30, -200)
+  local bang = option:CreateTexture(nil, "BACKGROUND"); bang:SetSize(16, 16); bang:SetPoint("TOPLEFT", option, "TOPLEFT", 0, 0)
+  local label = option:CreateFontString(nil, "ARTWORK"); label._color = INK
+  label:SetSize(280, 14); label:SetPoint("TOPLEFT", option, "TOPLEFT", 20, 0)
+  local greeting = target:CreateFontString(nil, "ARTWORK")
+  greeting:SetSize(300, 60); greeting:SetPoint("TOPLEFT", gossip, "TOPLEFT", 30, -100); greeting._color = { 1, 1, 1, 1 }
+
+  local book = W.CreateFrame("Frame", "ItemTextFrame", W.UIParent)
+  book:SetSize(384, 512); book:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 20, -116); book._level = 5
+  local page = W.CreateFrame("SimpleHTML", "ItemTextPageText", book)
+  page:SetSize(300, 400); page:SetPoint("TOPLEFT", book, "TOPLEFT", 30, -60)
+  page:SetTextColor("P", 0.18, 0.12, 0.06); page:SetTextColor("H1", 0, 0, 0)
+  quest:Hide(); gossip:Hide(); book:Hide()
+  return { quest = quest, gossip = gossip, book = book, title = title, body = body, acceptArt = acceptArt, acceptText = acceptText,
+    label = label, bang = bang, greeting = greeting, page = page, QuestFont = QuestFont, INK = INK }
+end
+
+local function luma(fs) local r, g, b = fs:GetTextColor(); return 0.299 * r + 0.587 * g + 0.114 * b end
+
+test("text: quest text deep in a scroll frame is lightened, hue kept, with a shadow", function()
+  local W, ns, f = boot({ extra = textWindows })
+  local x = f.extra
+  x.quest:Show()
+  assert(luma(x.title) > 0.75, "black title readable: " .. luma(x.title))
+  -- Blizzard fills the quest in parchment ink after the window shows
+  x.body:SetText("Kill ten boars."); x.body:SetTextColor(0.18, 0.12, 0.06)
+  assert(luma(x.body) > 0.75, "quest text lightened the moment it is set")
+  local r, g, b = x.body:GetTextColor()
+  assert(r > g and g > b, "brown ink stays warm")
+  assert(x.body._shadow[6] == 1 and x.body._shadow[1] == 1, "black shadow added")
+  -- and when it resets the font object
+  x.body:SetFontObject(x.QuestFont)
+  assert(luma(x.body) > 0.75, "font object reset lightened again")
+  -- the accept button keeps its art, its gold label untouched
+  assert(x.acceptArt._alpha == 1 and x.acceptText._color[2] == .82)
+  ns.Rain:set("enabled", false)
+  near(x.body._color[1], 0.18, 1e-9, "quest ink back")
+  assert(x.body._shadow[6] == 0 and x.body._shadow[1] == 0, "shadow back")
+end)
+
+test("text: gossip options on buttons and a greeting filled later are readable", function()
+  local W, ns, f = boot({ extra = textWindows })
+  local x = f.extra
+  x.gossip:Show()
+  assert(luma(x.label) > 0.75, "option label lightened")
+  assert(x.bang._alpha == 1, "the ! icon stays")
+  x.greeting:SetText("Greetings, $c."); x.greeting._color = { 0.18, 0.12, 0.06, 1 }   -- set by the client, no Lua call
+  W.run(0.6, 60)
+  assert(luma(x.greeting) > 0.75, "picked up on the next look")
+end)
+
+test("text: books in SimpleHTML are lightened", function()
+  local W, ns, f = boot({ extra = textWindows })
+  local x = f.extra
+  x.book:Show()
+  local r, g, b = x.page:GetTextColor("P")
+  assert(0.299 * r + 0.587 * g + 0.114 * b > 0.75, "paragraphs")
+  r, g, b = x.page:GetTextColor("H1")
+  assert(0.299 * r + 0.587 * g + 0.114 * b > 0.75, "headings")
+  ns.Rain:set("enabled", false)
+  r = x.page:GetTextColor("P")
+  near(r, 0.18, 1e-9)
+end)
+
+test("text: the rain stays dim behind text and full elsewhere", function()
+  local W, ns, f = boot({ extra = textWindows })
+  local x = f.extra
+  x.quest:Show()
+  x.body:SetText("Kill ten boars.")
+  W.run(1, 60)
+  local p = ns.Rain.byWindow[x.quest]
+  assert(p.quiet and p.quiet.n >= 1, "a calm area behind the quest text")
+  local inside, outside = 0, 0
+  local b = p.quiet[1]
+  for i = 0, 40 do
+    local c = p.cohorts[i]
+    for n = 1, c.n do
+      local t = c.textures[n]
+      local mx, my = t.sx + t.sw / 2, t.sy + t.sw / 2
+      local inBox = false
+      for k = 1, p.quiet.n do
+        local q = p.quiet[k]
+        if mx >= q[1] and mx <= q[3] and my >= q[2] and my <= q[4] then inBox = true end
+      end
+      if inBox then
+        inside = inside + 1
+        near(t._alpha, t.base * ns.Panel.DIM, 1e-9, "dim inside")
+      else
+        outside = outside + 1
+        near(t._alpha, t.base, 1e-9, "full outside")
+      end
+    end
+  end
+  assert(inside > 20 and outside > 200, inside .. " / " .. outside)
+  -- the box covers the text it was made for
+  local k = ns.Rain:pixelsPerUnit(1) * ns.Rain.ratio
+  local H = ns.Rain.field.height * ns.Rain.ratio
+  local found = false
+  for kk = 1, p.quiet.n do
+    local q = p.quiet[kk]
+    if q[1] <= x.body:GetLeft() * k and q[3] >= x.body:GetRight() * k and q[2] <= H - x.body:GetTop() * k and q[4] >= H - x.body:GetBottom() * k then found = true end
+  end
+  assert(found, "quest text inside a calm box")
+  SlashCmdList.MATRIXRAINUI("text")
 end)
 
 say(("%d passed, %d failed"):format(passed, failed))

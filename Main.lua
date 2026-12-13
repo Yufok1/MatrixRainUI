@@ -117,6 +117,8 @@ function Rain:onWindowShown(p)
   end
   p.counts = Windows.blacken(p.window, p.frame)
   p:rebuild()
+  p:setQuiet(p.counts.texts)
+  self:soon()
   p:fade(self.field.frame - 1, self.strength)
   self:startDriver()
 end
@@ -197,7 +199,12 @@ function Rain:onUpdate(elapsed)
   local newest = self.field.frame - 1
   self.rescan = (self.rescan or 0) + elapsed
   local rescan = self.rescan >= self.RESCAN
-  if rescan then self.rescan = 0 end
+  if self.quick and self.quick > 0 then
+    self.quick = self.quick - elapsed
+    self.quickAt = (self.quickAt or 0) + elapsed
+    if self.quickAt >= 0.05 then rescan = true end
+  end
+  if rescan then self.rescan = 0; self.quickAt = 0 end
   local orbit = false
   if self.camera:moving() then
     local R = self.camera:advance(elapsed)
@@ -217,7 +224,10 @@ function Rain:onUpdate(elapsed)
       if p.backlogN > 0 then p:drainBacklog(newest); p:fade(newest, self.strength) end
       p:slide(newest, phase)
     end
-    if rescan then Windows.blacken(p.window, p.frame) end
+    if rescan then
+      p.counts = Windows.blacken(p.window, p.frame)
+      p:setQuiet(p.counts.texts)
+    end
   end
   if started then
     local ms = debugprofilestop() - started
@@ -233,6 +243,17 @@ function Rain:startDriver()
   self.clock = nil
   self.driver:Show()
 end
+
+-- Blizzard fills quest, gossip and book text just after a window shows:
+-- look again every 50 ms for a moment, so dark ink is lightened at once.
+Rain.QUICK = 0.4
+function Rain:soon()
+  self.quick = self.QUICK
+  self.quickAt = 0
+end
+Rain.TEXT_EVENTS = { "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_GREETING", "QUEST_LOG_UPDATE",
+  "GOSSIP_SHOW", "ITEM_TEXT_BEGIN", "ITEM_TEXT_READY", "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MERCHANT_SHOW",
+  "MERCHANT_UPDATE", "TRAINER_SHOW", "TRAINER_UPDATE", "TABARD_CANSAVE_CHANGED", "PETITION_SHOW" }
 
 function Rain:stopDriver()
   if self.driver then self.driver:Hide() end
@@ -292,19 +313,31 @@ function Rain:slash(msg)
   elseif cmd == "probe" then
     self:ensureField()
     self:probe()
+  elseif cmd == "text" then
+    local any = false
+    for p in pairs(self.visible) do
+      any = true
+      local seen = Windows.inspect(p.window)
+      say(("%s: %d lines of text, %d lightened, %d calm areas behind text%s"):format(p.window.mruiName or "?", seen.shown, seen.fixed,
+        p.quiet and p.quiet.n or 0, #seen.dark > 0 and (", still dark: " .. table.concat(seen.dark, ", ")) or ", none still dark"))
+    end
+    if not any then say("open a quest, gossip or other window and try again") end
   elseif cmd == "stats" then
     local live = 0
     for p in pairs(self.visible) do live = live + p.live end
     say(("%d glyph copies on screen, %d textures made, %.2f ms a frame"):format(live, Panel.stats(), self.cost or 0))
   elseif cmd == "options" or cmd == "" then
     if ns.OpenOptions then ns.OpenOptions() end
-    say("/mrui on | off | strength 10-100 | color original/red/orange/yellow/bright green/blue/purple/pink | camera fixed/corkscrew/gyroscope/showcase | reset | probe | stats")
+    say("/mrui on | off | strength 10-100 | color original/red/orange/yellow/bright green/blue/purple/pink | camera fixed/corkscrew/gyroscope/showcase | reset | probe | stats | text")
   else
-    say("/mrui on | off | strength 10-100 | color <name> | camera <name> | reset | probe | stats")
+    say("/mrui on | off | strength 10-100 | color <name> | camera <name> | reset | probe | stats | text")
   end
 end
 
 -- Events ----------------------------------------------------------------------
+Rain.textEvent = {}
+for _, event in ipairs(Rain.TEXT_EVENTS) do Rain.textEvent[event] = true end
+
 local events = CreateFrame("Frame")
 Rain.events = events
 events:RegisterEvent("ADDON_LOADED")
@@ -312,6 +345,7 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("UI_SCALE_CHANGED")
 events:RegisterEvent("DISPLAY_SIZE_CHANGED")
+for _, event in ipairs(Rain.TEXT_EVENTS) do pcall(events.RegisterEvent, events, event) end
 events:SetScript("OnEvent", function(_, event, arg1)
   if event == "ADDON_LOADED" and arg1 == ADDON then
     MatrixRainUIDB = MatrixRainUIDB or {}
@@ -333,6 +367,8 @@ events:SetScript("OnEvent", function(_, event, arg1)
     if Rain.field then Rain:discover() end
   elseif event == "PLAYER_REGEN_ENABLED" then
     if Rain.pendingDiscover then Rain:discover() end
+  elseif Rain.textEvent[event] then
+    if Rain.nVisible > 0 then Rain:soon() end
   elseif event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" then
     if Rain.field then
       Rain:ensureField()

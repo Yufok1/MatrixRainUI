@@ -18,6 +18,15 @@ for i = 5, #arg do
   win:Hide()
   wins[#wins + 1] = win
 end
+-- MRUI_TEXT="Window:x:y:w:h:lines;..." puts text (dark parchment ink) in a
+-- window, in UI units from its top-left, for the calm-behind-text previews.
+for spec in (os.getenv("MRUI_TEXT") or ""):gmatch("[^;]+") do
+  local name, x, y, w, h, lines = spec:match("^(%w+):([%d.]+):([%d.]+):([%d.]+):([%d.]+):(%d+)$")
+  local win = _G[name]
+  local fs = win:CreateFontString(nil, "ARTWORK")
+  fs:SetSize(tonumber(w), tonumber(h)); fs:SetPoint("TOPLEFT", win, "TOPLEFT", tonumber(x), -tonumber(y))
+  fs._color = { 0.18, 0.12, 0.06, 1 }; fs._lines = tonumber(lines); fs:SetText("text")
+end
 local ns = W.load(".")
 ns.Rain.events:fire("ADDON_LOADED", "MatrixRainUI")
 ns.Rain.events:fire("PLAYER_LOGIN")

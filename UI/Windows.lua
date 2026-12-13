@@ -21,7 +21,8 @@ Windows.NAMES = {
   "KeyBindingFrame", "MacroFrame", "AddonList", "HelpFrame", "ChatConfigFrame",
   "CharacterFrame", "InspectFrame", "DressUpFrame", "SpellBookFrame", "PlayerSpellsFrame",
   "TalentFrame", "PlayerTalentFrame", "ClassTalentFrame", "ProfessionsBookFrame",
-  "QuestLogFrame", "QuestFrame", "GossipFrame", "ItemTextFrame", "QuestLogPopupDetailFrame",
+  "QuestLogFrame", "QuestFrame", "GossipFrame", "ItemTextFrame", "QuestLogPopupDetailFrame", "QuestLogDetailFrame",
+  "PetitionFrame", "GuildRegistrarFrame", "ArenaRegistrarFrame",
   "FriendsFrame", "WhoFrame", "GuildFrame", "CommunitiesFrame", "RaidFrame", "LFGParentFrame",
   "LFDParentFrame", "PVEFrame", "PVPFrame", "PVPUIFrame", "HonorFrame", "BattlefieldFrame",
   "MerchantFrame", "BankFrame", "GuildBankFrame", "MailFrame", "OpenMailFrame", "TradeFrame",
@@ -79,40 +80,133 @@ end
 
 -- Blackening ------------------------------------------------------------------
 local hidden = {}      -- texture -> alpha it had
-local lightened = {}   -- fontstring -> { r, g, b, a } it had
-local hooked = {}      -- fontstrings whose SetTextColor we follow
+local lightened = {}   -- fontstring or html -> color Blizzard last asked for
+local shadowed = {}    -- fontstring -> { x, y, r, g, b, a } shadow it had
+local watched = {}     -- text whose SetTextColor / SetFontObject we follow
 local guard = false
-Windows.hidden, Windows.lightened = hidden, lightened
+local active = false   -- true while windows are blackened
+Windows.hidden, Windows.lightened, Windows.shadowed = hidden, lightened, shadowed
 
-Windows.TEXT = { 0.88, 0.88, 0.88 }   -- for text that was dark ink on parchment
+-- Text Blizzard drew in dark ink for parchment. On black it can't be seen, so
+-- it is redrawn light, keeping its hue: brown ink becomes a warm off-white,
+-- red stays reddish, black becomes light grey. All of it gets a black shadow.
+Windows.LIGHTNESS = 0.86
+Windows.SATURATION = 0.40
+local function luma(r, g, b) return 0.299 * r + 0.587 * g + 0.114 * b end
 local function dark(r, g, b)
-  return r and (0.299 * r + 0.587 * g + 0.114 * b) < 0.35
+  return r ~= nil and luma(r, g, b) < 0.40
 end
+Windows.dark = dark
 
-local function onSetTextColor(fs, r, g, b)
-  if guard or not lightened[fs] then return end
-  if dark(r, g, b) then
-    guard = true
-    local t = Windows.TEXT
-    fs:SetTextColor(t[1], t[2], t[3])
-    guard = false
+function Windows.light(r, g, b)
+  local mx, mn = math.max(r, g, b), math.min(r, g, b)
+  local l = (mx + mn) / 2
+  local h, s = 0, 0
+  if mx > mn then
+    local d = mx - mn
+    s = l > 0.5 and d / (2 - mx - mn) or d / (mx + mn)
+    if mx == r then h = (g - b) / d % 6 elseif mx == g then h = (b - r) / d + 2 else h = (r - g) / d + 4 end
+    h = h / 6
   end
+  s = math.min(s, Windows.SATURATION)
+  l = Windows.LIGHTNESS
+  local q = l < 0.5 and l * (1 + s) or l + s - l * s
+  local p = 2 * l - q
+  local function hue(t)
+    t = t % 1
+    if t < 1 / 6 then return p + (q - p) * 6 * t end
+    if t < 1 / 2 then return q end
+    if t < 2 / 3 then return p + (q - p) * (2 / 3 - t) * 6 end
+    return p
+  end
+  return hue(h + 1 / 3), hue(h), hue(h - 1 / 3)
 end
 
-local function lighten(fs)
-  if lightened[fs] then return 0 end
+local function shade(fs)
+  if shadowed[fs] or not fs.SetShadowColor then return end
+  local x, y = 0, 0
+  if fs.GetShadowOffset then x, y = fs:GetShadowOffset() end
+  local r, g, b, a = 0, 0, 0, 0
+  if fs.GetShadowColor then r, g, b, a = fs:GetShadowColor() end
+  shadowed[fs] = { x or 0, y or 0, r or 0, g or 0, b or 0, a or 0 }
+  if (x or 0) == 0 and (y or 0) == 0 then fs:SetShadowOffset(1, -1) end
+  fs:SetShadowColor(0, 0, 0, 1)
+end
+
+-- Lighten one font string if its current color is dark. Returns 1 if it did.
+local function fix(fs)
   local r, g, b, a = fs:GetTextColor()
   if not dark(r, g, b) then return 0 end
   lightened[fs] = { r, g, b, a or 1 }
-  if not hooked[fs] and hooksecurefunc then
-    hooked[fs] = true
-    hooksecurefunc(fs, "SetTextColor", onSetTextColor)
-  end
   guard = true
-  local t = Windows.TEXT
-  fs:SetTextColor(t[1], t[2], t[3])
+  local lr, lg, lb = Windows.light(r, g, b)
+  fs:SetTextColor(lr, lg, lb, a or 1)
+  shade(fs)
   guard = false
   return 1
+end
+
+-- SimpleHTML (books, letters, some quest text) keeps one color per text type.
+local HTML_TYPES = { "P", "H1", "H2", "H3" }
+local function fixHtml(html)
+  local n = 0
+  guard = true
+  for _, kind in ipairs(HTML_TYPES) do
+    local ok, r, g, b, a = pcall(html.GetTextColor, html, kind)
+    if ok and dark(r, g, b) then
+      lightened[html] = lightened[html] or {}
+      lightened[html][kind] = { r, g, b, a or 1 }
+      local lr, lg, lb = Windows.light(r, g, b)
+      pcall(html.SetTextColor, html, kind, lr, lg, lb, a or 1)
+      n = 1
+    end
+  end
+  if n > 0 and html.SetShadowColor then
+    for _, kind in ipairs(HTML_TYPES) do
+      pcall(html.SetShadowOffset, html, kind, 1, -1)
+      pcall(html.SetShadowColor, html, kind, 0, 0, 0, 1)
+    end
+  end
+  guard = false
+  return n
+end
+
+-- Blizzard sets colors again when it fills a window (quest text, gossip,
+-- books): every font string in a blackened window is followed, and dark ink
+-- is lightened the moment it is set.
+local function onColor(fs)
+  if guard or not active then return end
+  fix(fs)
+end
+local function onHtmlColor(html)
+  if guard or not active then return end
+  fixHtml(html)
+end
+
+local function watch(region, kind)
+  if watched[region] or not hooksecurefunc then return end
+  watched[region] = true
+  if kind == "SimpleHTML" then
+    hooksecurefunc(region, "SetTextColor", onHtmlColor)
+    if region.SetFontObject then hooksecurefunc(region, "SetFontObject", onHtmlColor) end
+  else
+    hooksecurefunc(region, "SetTextColor", onColor)
+    if region.SetFontObject then hooksecurefunc(region, "SetFontObject", onColor) end
+  end
+end
+
+-- Text a panel keeps the rain dim behind (see Panel:setQuiet): every line in
+-- windows made for reading, and paragraphs (more than one line) elsewhere.
+Windows.READING = {
+  QuestFrame = true, QuestLogFrame = true, QuestLogDetailFrame = true, QuestLogPopupDetailFrame = true,
+  GossipFrame = true, ItemTextFrame = true, MailFrame = true, OpenMailFrame = true, MerchantFrame = true,
+  ClassTrainerFrame = true, TabardFrame = true, PetitionFrame = true, GuildRegistrarFrame = true, HelpFrame = true,
+}
+
+local function hasText(region)
+  if not region:IsVisible() then return false end
+  local text = region.GetText and region:GetText()
+  return type(text) == "string" and text:find("%S") ~= nil
 end
 
 -- A texture is background art when it is large next to the window, or sits
@@ -128,14 +222,27 @@ local function isBackground(tex, area)
   return share >= 0.10
 end
 
-local function scan(frame, area, depth, own, counts)
+-- Background art is looked for six frames deep; text all the way down,
+-- including the labels on buttons (gossip options, quest titles), whose own
+-- art is never touched.
+local ART_DEPTH, TEXT_DEPTH = 6, 16
+
+local function scan(frame, area, depth, own, counts, textOnly)
   if frame == own or frame.mruiOwn then return end
+  local kind = frame:GetObjectType()
+  if kind == "SimpleHTML" then
+    watch(frame, kind)
+    counts.text = counts.text + fixHtml(frame)
+    if counts.texts and frame:IsVisible() then counts.texts[#counts.texts + 1] = frame end
+  end
   local regions = { frame:GetRegions() }
   for i = 1, #regions do
     local region = regions[i]
-    local kind = region:GetObjectType()
-    if kind == "Texture" then
-      if hidden[region] == nil then
+    local rkind = region:GetObjectType()
+    if rkind == "Texture" then
+      if textOnly or depth > ART_DEPTH then
+        -- controls keep their art
+      elseif hidden[region] == nil then
         if isBackground(region, area) then
           hidden[region] = region:GetAlpha()
           region:SetAlpha(0)
@@ -144,31 +251,62 @@ local function scan(frame, area, depth, own, counts)
       elseif region:GetAlpha() > 0 then
         region:SetAlpha(0)   -- Blizzard faded it back in
       end
-    elseif kind == "FontString" then
-      counts.text = counts.text + lighten(region)
+    elseif rkind == "FontString" then
+      watch(region, rkind)
+      counts.text = counts.text + fix(region)
+      if counts.texts and hasText(region) then
+        local multi = region.GetNumLines and region:GetNumLines() > 1
+        if counts.reading or multi then counts.texts[#counts.texts + 1] = region end
+      end
     end
   end
-  if depth >= 6 then return end
+  if depth >= TEXT_DEPTH then return end
   local children = { frame:GetChildren() }
   for i = 1, #children do
     local child = children[i]
     local name = child:GetName()
-    if not CONTROL[child:GetObjectType()] and (name == nil or isBlizzard(name)) and not Windows.SKIP[name or ""] then
-      scan(child, area, depth + 1, own, counts)
+    if (name == nil or isBlizzard(name)) and not Windows.SKIP[name or ""] then
+      scan(child, area, depth + 1, own, counts, textOnly or CONTROL[child:GetObjectType()])
     end
   end
 end
 
 -- Take the window's background art away (again, if Blizzard redrew it).
+-- counts.texts lists the visible text the rain should stay dim behind.
 function Windows.blacken(window, own)
-  local counts = { textures = 0, text = 0 }
+  active = true
+  local counts = { textures = 0, text = 0, texts = {}, reading = Windows.READING[window.mruiName or ""] }
   local w, h = window:GetWidth(), window:GetHeight()
-  if w and h and w > 0 and h > 0 then scan(window, w * h, 0, own, counts) end
+  if w and h and w > 0 and h > 0 then scan(window, w * h, 0, own, counts, false) end
   return counts
+end
+
+-- What a window's text looks like now, for /mrui text: how many strings
+-- show, and the first ones still drawn too dark to read on black.
+function Windows.inspect(window)
+  local out = { shown = 0, dark = {}, fixed = 0 }
+  local function walk(frame, depth)
+    for _, region in ipairs({ frame:GetRegions() }) do
+      if region:GetObjectType() == "FontString" and hasText(region) then
+        out.shown = out.shown + 1
+        if lightened[region] then out.fixed = out.fixed + 1 end
+        local r, g, b = region:GetTextColor()
+        if dark(r, g, b) and #out.dark < 3 then
+          out.dark[#out.dark + 1] = ("%s (%.2f %.2f %.2f)"):format(region:GetName() or (frame:GetName() or "?") .. " text", r, g, b)
+        end
+      end
+    end
+    if depth < TEXT_DEPTH then
+      for _, child in ipairs({ frame:GetChildren() }) do walk(child, depth + 1) end
+    end
+  end
+  walk(window, 0)
+  return out
 end
 
 -- Put every background and text color back as it was.
 function Windows.restore()
+  active = false
   for tex, alpha in pairs(hidden) do
     tex:SetAlpha(alpha)
     hidden[tex] = nil
@@ -176,7 +314,16 @@ function Windows.restore()
   guard = true
   for fs, c in pairs(lightened) do
     lightened[fs] = nil
-    fs:SetTextColor(c[1], c[2], c[3], c[4])
+    if c[1] then
+      fs:SetTextColor(c[1], c[2], c[3], c[4])
+    else
+      for kind, k in pairs(c) do pcall(fs.SetTextColor, fs, kind, k[1], k[2], k[3], k[4]) end
+    end
+  end
+  for fs, sh in pairs(shadowed) do
+    shadowed[fs] = nil
+    fs:SetShadowOffset(sh[1], sh[2])
+    fs:SetShadowColor(sh[3], sh[4], sh[5], sh[6])
   end
   guard = false
 end

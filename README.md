@@ -13,13 +13,18 @@ in WoW: Forever (Interface 16001). Its own addon; Goblin Eye is untouched.
   slots, icons, text, tooltips and the character model stay as they are.
   Other addons' windows are left alone. Windows that load during combat get
   their rain once combat ends.
+- Text stays readable on black: anything Blizzard draws in dark parchment
+  ink (quest text, gossip options, books, mail, merchants, trainers) is
+  redrawn light with its hue kept and a black shadow, the moment Blizzard
+  sets it. Behind text the rain dims to 22% so the words stand clear.
 - Camera: Fixed (default), Corkscrew, Gyroscope or Showcase, Matrix Rain
   Omni's own paths. The rain stays put and the camera turns around it; glyphs
   stay upright and flat to the screen. While it turns, every glyph moves every
   frame, so the faintest far specks are left out to keep the cost down.
 
 Options > AddOns > MatrixRainUI, or `/mrui on | off | strength 10-100 |
-color <name> | camera fixed/corkscrew/gyroscope/showcase | reset | probe | stats`.
+color <name> | camera fixed/corkscrew/gyroscope/showcase | reset | probe | stats | text`
+(`text` lists each open window's text and anything still too dark).
 
 Tests: `lua5.1 tests/run.lua` (needs node for the camera check).
 Glyph textures: `python3 -I tools/build_atlas.py <Matrix Rain Omni repo> .`

@@ -93,6 +93,14 @@ local FontString = setmetatable({}, { __index = Region })
 FontString.__index = FontString
 function FontString:SetTextColor(r, g, b, a) count(); self._color = { r, g, b, a or 1 } end
 function FontString:GetTextColor() local c = self._color; return c[1], c[2], c[3], c[4] end
+function FontString:SetText(text) count(); self._text = text end
+function FontString:GetText() return self._text end
+function FontString:GetNumLines() return self._lines or 1 end
+function FontString:SetFontObject(font) count(); self._font = font; if font and font._color then self._color = { unpack(font._color) } end end
+function FontString:SetShadowOffset(x, y) self._shadow = self._shadow or { 0, 0, 0, 0, 0, 0 }; self._shadow[1], self._shadow[2] = x, y end
+function FontString:GetShadowOffset() local s = self._shadow or {}; return s[1] or 0, s[2] or 0 end
+function FontString:SetShadowColor(r, g, b, a) self._shadow = self._shadow or { 0, 0, 0, 0, 0, 0 }; local s = self._shadow; s[3], s[4], s[5], s[6] = r, g, b, a end
+function FontString:GetShadowColor() local s = self._shadow or {}; return s[3] or 0, s[4] or 0, s[5] or 0, s[6] or 0 end
 
 local Frame = setmetatable({}, { __index = Region })
 Frame.__index = Frame
@@ -117,6 +125,19 @@ function Frame:GetChildren()
   for _, f in ipairs(W.frames) do if f._parent == self then out[#out + 1] = f end end
   return unpack(out)
 end
+-- SimpleHTML: one color per text type.
+function Frame:SetTextColor(kind, r, g, b, a)
+  if type(kind) ~= "string" then kind, r, g, b, a = "P", kind, r, g, b end
+  self._html = self._html or {}; self._html[kind] = { r, g, b, a or 1 }
+end
+function Frame:GetTextColor(kind)
+  local c = (self._html or {})[kind or "P"]
+  if c then return c[1], c[2], c[3], c[4] end
+  return 1, 1, 1, 1
+end
+function Frame:SetShadowOffset() end
+function Frame:SetShadowColor() end
+function Frame:GetText() return self._text end
 function Frame:SetFrameLevel(l) count(); self._level = l end
 function Frame:GetFrameLevel() return self._level end
 function Frame:GetFrameStrata() local f = self; while f do if f._strata then return f._strata end f = f._parent end return "MEDIUM" end
