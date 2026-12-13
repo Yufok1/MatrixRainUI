@@ -110,6 +110,15 @@ end
 -- Windows ---------------------------------------------------------------------
 function Rain:onWindowShown(p)
   if not self:get("enabled") then return end
+  local leave = MatrixRainUIDB and MatrixRainUIDB.leave
+  if Windows.fullScreen(p.window) or (leave and leave[p.window.mruiName or ""]) then
+    -- a screen-sized window is a scene (barber shop, character customizing):
+    -- no backdrop, no rain, its art left alone
+    p.frame:Hide()
+    Windows.release(p.window)
+    return
+  end
+  p.frame:Show()
   self:ensureField()
   if not self.visible[p] then
     self.visible[p] = true
@@ -322,15 +331,47 @@ function Rain:slash(msg)
         p.quiet and p.quiet.n or 0, #seen.dark > 0 and (", still dark: " .. table.concat(seen.dark, ", ")) or ", none still dark"))
     end
     if not any then say("open a quest, gossip or other window and try again") end
+  elseif cmd == "art" then
+    local any = false
+    for p in pairs(self.visible) do
+      any = true
+      local names = Windows.hiddenIn(p.window)
+      say(("%s: %d pieces of art hidden%s"):format(p.window.mruiName or "?", #names,
+        #names > 0 and (": " .. table.concat(names, ", ", 1, math.min(#names, 12)) .. (#names > 12 and ", ..." or "")) or ""))
+    end
+    if not any then say("open a window and try again") end
+  elseif cmd == "leave" then
+    -- leave a window as Blizzard drew it: /mrui leave (open windows) or /mrui leave <name>
+    MatrixRainUIDB.leave = MatrixRainUIDB.leave or {}
+    local names = {}
+    if rest ~= "" then names[1] = rest else for p in pairs(self.visible) do names[#names + 1] = p.window.mruiName end end
+    if #names == 0 then
+      local list = {}
+      for name in pairs(MatrixRainUIDB.leave) do list[#list + 1] = name end
+      say(#list > 0 and ("left alone: " .. table.concat(list, ", ") .. ". /mrui leave <name> again to bring the rain back") or "open a window first, or /mrui leave <window name>")
+    end
+    for _, name in ipairs(names) do
+      local on = not MatrixRainUIDB.leave[name]
+      MatrixRainUIDB.leave[name] = on or nil
+      local p = _G[name] and self.byWindow[_G[name]]
+      if p then
+        if on then
+          self:onWindowHidden(p); p.frame:Hide(); Windows.release(p.window)
+        elseif p.window:IsVisible() then
+          self:onWindowShown(p)
+        end
+      end
+      say(name .. (on and " left as Blizzard draws it" or " gets the rain again"))
+    end
   elseif cmd == "stats" then
     local live = 0
     for p in pairs(self.visible) do live = live + p.live end
     say(("%d glyph copies on screen, %d textures made, %.2f ms a frame"):format(live, Panel.stats(), self.cost or 0))
   elseif cmd == "options" or cmd == "" then
     if ns.OpenOptions then ns.OpenOptions() end
-    say("/mrui on | off | strength 10-100 | color original/red/orange/yellow/bright green/blue/purple/pink | camera fixed/corkscrew/gyroscope/showcase | reset | probe | stats | text")
+    say("/mrui on | off | strength 10-100 | color original/red/orange/yellow/bright green/blue/purple/pink | camera fixed/corkscrew/gyroscope/showcase | reset | probe | stats | text | art | leave")
   else
-    say("/mrui on | off | strength 10-100 | color <name> | camera <name> | reset | probe | stats | text")
+    say("/mrui on | off | strength 10-100 | color <name> | camera <name> | reset | probe | stats | text | art | leave")
   end
 end
 

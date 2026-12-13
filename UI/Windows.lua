@@ -27,16 +27,50 @@ Windows.NAMES = {
   "LFDParentFrame", "PVEFrame", "PVPFrame", "PVPUIFrame", "HonorFrame", "BattlefieldFrame",
   "MerchantFrame", "BankFrame", "GuildBankFrame", "MailFrame", "OpenMailFrame", "TradeFrame",
   "AuctionFrame", "AuctionHouseFrame", "ClassTrainerFrame", "TradeSkillFrame", "CraftFrame",
-  "ProfessionsFrame", "TabardFrame", "PetStableFrame", "TaxiFrame", "FlightMapFrame",
-  "BarberShopFrame", "AchievementFrame", "CollectionsJournal", "EncounterJournal",
+  "ProfessionsFrame", "TabardFrame", "PetStableFrame", "AchievementFrame", "CollectionsJournal", "EncounterJournal",
   "LootFrame", "GroupLootHistoryFrame", "CalendarFrame", "TimeManagerFrame",
   "StaticPopup1", "StaticPopup2", "StaticPopup3", "StaticPopup4",
 }
 for i = 1, 13 do Windows.NAMES[#Windows.NAMES + 1] = "ContainerFrame" .. i end
 Windows.NAMES[#Windows.NAMES + 1] = "ContainerFrameCombinedBags"
 
--- Content, not a menu background: the map's own picture must stay.
-Windows.SKIP = { WorldMapFrame = true, BattlefieldMapFrame = true, MinimapCluster = true }
+-- Windows whose picture is the point: maps you read and click, and screens
+-- built around your character in the world. They get no rain and nothing
+-- in them is touched.
+Windows.SKIP = {
+  WorldMapFrame = true, BattlefieldMapFrame = true, BattlefieldMinimap = true, MinimapCluster = true, Minimap = true,
+  TaxiFrame = true, FlightMapFrame = true, QuestMapFrame = true,
+  BarberShopFrame = true, CharacterCustomizeFrame = true, CinematicFrame = true, MovieFrame = true,
+}
+-- The same for windows found only through UIPanelWindows, by name: maps,
+-- mission tables, choice cards and full-screen scenes are all pictures.
+Windows.SKIP_PATTERNS = { "Map", "Barber", "Customiz", "Cinematic", "Movie", "Choice", "Mission", "Landing",
+  "Renown", "Perks", "Talking", "Covenant", "Garrison", "Azerite", "Scrapping" }
+local function skipped(name)
+  if Windows.SKIP[name] then return true end
+  for _, pat in ipairs(Windows.SKIP_PATTERNS) do
+    if name:find(pat, 1, true) then return true end
+  end
+  return false
+end
+Windows.skipped = skipped
+
+-- Inside a window, art that carries information stays: icons, portraits,
+-- maps, previews, swatches, highlights and anything that marks a selection.
+-- Textures and frames with these words in their names are never hidden,
+-- and frames with them (and models) keep all their art.
+Windows.KEEP = { "Icon", "Portrait", "Map", "Preview", "Swatch", "Highlight", "Selected", "Selection", "Glow", "Flash",
+  "Emblem", "Spark", "Fill", "Arrow", "Branch", "Pin" }
+local function kept(name)
+  if not name then return false end
+  for _, word in ipairs(Windows.KEEP) do
+    if name:find(word, 1, true) then return true end
+  end
+  return false
+end
+Windows.kept = kept
+-- Frame kinds whose whole picture is content.
+local CONTENT = { Minimap = true, ModelScene = true, CinematicModel = true, MovieFrame = true }
 
 -- Frames whose own art is the control itself: buttons, item slots, bars,
 -- sliders, edit boxes, scroll bars. Their textures are never touched.
@@ -58,7 +92,7 @@ function Windows.candidates(out)
   out = out or {}
   local seen = {}
   local function add(name)
-    if seen[name] or Windows.SKIP[name] then return end
+    if seen[name] or skipped(name) then return end
     seen[name] = true
     local frame = _G[name]
     if type(frame) == "table" and frame.GetObjectType and isBlizzard(name) then
@@ -212,6 +246,7 @@ end
 -- A texture is background art when it is large next to the window, or sits
 -- in the BACKGROUND layer and is more than a small badge.
 local function isBackground(tex, area)
+  if kept(tex:GetName()) then return false end
   local w, h = tex:GetWidth(), tex:GetHeight()
   if not (w and h) or area <= 0 then return false end
   local share = (w * h) / area
@@ -247,6 +282,7 @@ local function scan(frame, area, depth, own, counts, textOnly)
           hidden[region] = region:GetAlpha()
           region:SetAlpha(0)
           counts.textures = counts.textures + 1
+          if counts.names then counts.names[#counts.names + 1] = region:GetName() or ((frame:GetName() or "?") .. " art") end
         end
       elseif region:GetAlpha() > 0 then
         region:SetAlpha(0)   -- Blizzard faded it back in
@@ -266,7 +302,9 @@ local function scan(frame, area, depth, own, counts, textOnly)
     local child = children[i]
     local name = child:GetName()
     if (name == nil or isBlizzard(name)) and not Windows.SKIP[name or ""] then
-      scan(child, area, depth + 1, own, counts, textOnly or CONTROL[child:GetObjectType()])
+      -- inside a window, a map or other picture keeps its art; its text is still made readable
+      local ckind = child:GetObjectType()
+      scan(child, area, depth + 1, own, counts, textOnly or CONTROL[ckind] or CONTENT[ckind] or kept(name) or (name and skipped(name)))
     end
   end
 end
@@ -275,7 +313,7 @@ end
 -- counts.texts lists the visible text the rain should stay dim behind.
 function Windows.blacken(window, own)
   active = true
-  local counts = { textures = 0, text = 0, texts = {}, reading = Windows.READING[window.mruiName or ""] }
+  local counts = { textures = 0, text = 0, texts = {}, names = {}, reading = Windows.READING[window.mruiName or ""] }
   local w, h = window:GetWidth(), window:GetHeight()
   if w and h and w > 0 and h > 0 then scan(window, w * h, 0, own, counts, false) end
   return counts
@@ -302,6 +340,44 @@ function Windows.inspect(window)
   end
   walk(window, 0)
   return out
+end
+
+-- Names of the art hidden in a window now, for /mrui art.
+function Windows.hiddenIn(window)
+  local out = {}
+  local function walk(frame, depth)
+    for _, region in ipairs({ frame:GetRegions() }) do
+      if hidden[region] ~= nil then out[#out + 1] = region:GetName() or ((frame:GetName() or "?") .. " art") end
+    end
+    if depth < TEXT_DEPTH then
+      for _, child in ipairs({ frame:GetChildren() }) do walk(child, depth + 1) end
+    end
+  end
+  walk(window, 0)
+  return out
+end
+
+-- A window as big as the screen is a scene around the world, not a menu.
+Windows.FULL_SCREEN = 0.85
+function Windows.fullScreen(window)
+  local w, h = window:GetWidth(), window:GetHeight()
+  local sw, sh = UIParent and UIParent:GetWidth(), UIParent and UIParent:GetHeight()
+  if not (w and h and sw and sh) or sw <= 0 or sh <= 0 then return false end
+  local scale = (window:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1)
+  return w * h * scale * scale >= Windows.FULL_SCREEN * sw * sh
+end
+
+-- Put back one window's art (it turned out to be a scene).
+function Windows.release(window)
+  local function walk(frame, depth)
+    for _, region in ipairs({ frame:GetRegions() }) do
+      if hidden[region] ~= nil then region:SetAlpha(hidden[region]); hidden[region] = nil end
+    end
+    if depth < TEXT_DEPTH then
+      for _, child in ipairs({ frame:GetChildren() }) do walk(child, depth + 1) end
+    end
+  end
+  walk(window, 0)
 end
 
 -- Put every background and text color back as it was.

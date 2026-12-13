@@ -676,5 +676,91 @@ test("text: the rain stays dim behind text and full elsewhere", function()
   SlashCmdList.MATRIXRAINUI("text")
 end)
 
+-- Windows whose art is the content ---------------------------------------------
+local function contentWindows(W)
+  local x = {}
+  -- the flight master's map: a map texture filling the window, node buttons on it
+  local taxi = W.CreateFrame("Frame", "TaxiFrame", W.UIParent)
+  taxi:SetSize(384, 448); taxi:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 20, -100); taxi._level = 5
+  x.taxiBg = taxi:CreateTexture(nil, "BACKGROUND"); x.taxiBg:SetAllPoints(taxi)
+  x.taxiMap = taxi:CreateTexture("TaxiMap", "ARTWORK"); x.taxiMap:SetSize(316, 352); x.taxiMap:SetPoint("TOPLEFT", taxi, "TOPLEFT", 20, -60)
+  local node = W.CreateFrame("Button", "TaxiButton1", taxi); node:SetSize(16, 16); node:SetPoint("TOPLEFT", taxi, "TOPLEFT", 100, -100)
+  x.nodeArt = node:CreateTexture(nil, "ARTWORK"); x.nodeArt:SetAllPoints(node)
+  taxi:Hide(); x.taxi = taxi
+  local flight = W.CreateFrame("Frame", "FlightMapFrame", W.UIParent)
+  flight:SetSize(700, 500); flight:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 300, -100); flight._level = 5
+  x.flightArt = flight:CreateTexture(nil, "BACKGROUND"); x.flightArt:SetAllPoints(flight)
+  flight:Hide(); x.flight = flight
+  -- a mission table found only through UIPanelWindows
+  local mission = W.CreateFrame("Frame", "GarrisonMissionFrame", W.UIParent)
+  mission:SetSize(900, 600); mission:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 50, -50); mission._level = 5
+  x.missionArt = mission:CreateTexture(nil, "BACKGROUND"); x.missionArt:SetAllPoints(mission)
+  UIPanelWindows.GarrisonMissionFrame = {}
+  mission:Hide(); x.mission = mission
+  -- a screen-sized Blizzard window (a scene around the character)
+  local scene = W.CreateFrame("Frame", "SomeSceneFrame", W.UIParent)
+  scene:SetAllPoints(W.UIParent); scene._level = 5
+  x.sceneArt = scene:CreateTexture(nil, "BACKGROUND"); x.sceneArt:SetSize(1000, 700); x.sceneArt:SetPoint("TOPLEFT", scene, "TOPLEFT", 0, 0)
+  UIPanelWindows.SomeSceneFrame = {}
+  scene:Hide(); x.scene = scene
+  -- inside an ordinary window: a big icon, a map frame, a model scene and a selection bar
+  local journal = W.CreateFrame("Frame", "EncounterJournal", W.UIParent)
+  journal:SetSize(800, 500); journal:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 100, -100); journal._level = 5
+  x.journalBg = journal:CreateTexture("EncounterJournalBg", "BACKGROUND"); x.journalBg:SetAllPoints(journal)
+  x.bigIcon = journal:CreateTexture("EncounterJournalBossIcon", "ARTWORK"); x.bigIcon:SetSize(300, 300); x.bigIcon:SetPoint("TOPLEFT", journal, "TOPLEFT", 0, 0)
+  local map = W.CreateFrame("Frame", "EncounterJournalInstanceMap", journal); map:SetSize(400, 300); map:SetPoint("TOPLEFT", journal, "TOPLEFT", 10, -10)
+  x.mapArt = map:CreateTexture(nil, "BACKGROUND"); x.mapArt:SetAllPoints(map)
+  local scene2 = W.CreateFrame("ModelScene", nil, journal); scene2:SetSize(300, 400); scene2:SetPoint("TOPLEFT", journal, "TOPLEFT", 450, -10)
+  x.sceneBg = scene2:CreateTexture(nil, "BACKGROUND"); x.sceneBg:SetAllPoints(scene2)
+  x.selected = journal:CreateTexture("EncounterJournalSelectedBar", "BACKGROUND"); x.selected:SetSize(780, 60); x.selected:SetPoint("TOPLEFT", journal, "TOPLEFT", 0, -400)
+  journal:Hide(); x.journal = journal
+  return x
+end
+
+test("content: the flight map, maps, mission tables and scenes keep their art and get no rain", function()
+  local W, ns, f = boot({ extra = contentWindows })
+  local x = f.extra
+  for _, name in ipairs({ "taxi", "flight", "mission", "scene" }) do
+    x[name]:Show()
+  end
+  W.run(0.5, 60)
+  assert(not ns.Rain.byWindow[x.taxi], "flight master's map left alone")
+  assert(not ns.Rain.byWindow[x.flight] and not ns.Rain.byWindow[x.mission])
+  assert(x.taxiMap._alpha == 1 and x.taxiBg._alpha == 1 and x.nodeArt._alpha == 1, "map and its nodes shown")
+  assert(x.flightArt._alpha == 1 and x.missionArt._alpha == 1)
+  local p = ns.Rain.byWindow[x.scene]
+  assert(p, "scene window found")
+  assert(not ns.Rain.visible[p] and not p.frame:IsShown(), "no black backdrop over a screen-sized scene")
+  assert(x.sceneArt._alpha == 1)
+end)
+
+test("content: icons, maps, models and selection marks inside a window stay; its backdrop goes", function()
+  local W, ns, f = boot({ extra = contentWindows })
+  local x = f.extra
+  x.journal:Show()
+  W.run(0.3, 60)
+  assert(x.journalBg._alpha == 0, "backdrop hidden")
+  assert(x.bigIcon._alpha == 1, "icon kept")
+  assert(x.mapArt._alpha == 1, "map kept")
+  assert(x.sceneBg._alpha == 1, "model scene kept")
+  assert(x.selected._alpha == 1, "selection mark kept")
+  SlashCmdList.MATRIXRAINUI("art")
+end)
+
+test("content: /mrui leave puts a window back as Blizzard draws it, and again brings the rain", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  W.run(0.2, 60)
+  local p = ns.Rain.byWindow[f.win]
+  assert(f.bg._alpha == 0)
+  SlashCmdList.MATRIXRAINUI("leave")
+  assert(f.bg._alpha == 1 and not p.frame:IsShown() and p.live == 0 and not ns.Rain.visible[p])
+  f.win:Hide(); f.win:Show(); W.run(0.2, 60)
+  assert(f.bg._alpha == 1 and p.live == 0, "stays left alone")
+  SlashCmdList.MATRIXRAINUI("leave CharacterFrame")
+  W.run(0.2, 60)
+  assert(f.bg._alpha == 0 and p.live > 0, "rain back")
+end)
+
 say(("%d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)
