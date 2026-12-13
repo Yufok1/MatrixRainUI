@@ -1,0 +1,539 @@
+-- MatrixRainUI tests. Run from the addon folder: lua5.1 tests/run.lua
+package.path = "./tests/?.lua;" .. package.path
+local say = print
+local passed, failed = 0, 0
+local function test(name, fn)
+  local ok, err = pcall(fn)
+  if ok then passed = passed + 1 else failed = failed + 1; say("FAIL " .. name .. ": " .. tostring(err)) end
+end
+local function near(a, b, eps, what)
+  if math.abs(a - b) > (eps or 1e-9) then error(("%s: %s vs %s"):format(what or "value", tostring(a), tostring(b)), 2) end
+end
+
+local function loadCore()
+  local ns = {}
+  assert(loadfile("Core/Field.lua"))("MatrixRainUI", ns)
+  assert(loadfile("Core/Glyphs.lua"))("MatrixRainUI", ns)
+  assert(loadfile("Core/Steering.lua"))("MatrixRainUI", ns)
+  assert(loadfile("Core/Camera.lua"))("MatrixRainUI", ns)
+  return ns
+end
+local core = loadCore()
+local Field, Steering, Camera = core.Field, core.Steering, core.Camera
+
+-- Field ------------------------------------------------------------------------
+test("same seed, same rain", function()
+  local a = Field.new({ width = 800, height = 450, seed = 5 })
+  local b = Field.new({ width = 800, height = 450, seed = 5 })
+  for _ = 1, 120 do a:step(); b:step() end
+  local sa, sb = a:slot(a.frame - 1), b:slot(b.frame - 1)
+  assert(sa.n == sb.n and sa.n > 0)
+  for n = 1, sa.n do
+    assert(sa.x[n] == sb.x[n] and sa.y[n] == sb.y[n] and sa.z[n] == sb.z[n] and sa.glyph[n] == sb.glyph[n])
+  end
+end)
+
+test("half the columns rain, one stream per 10 px column", function()
+  local f = Field.new({ width = 1920, height = 1080, seed = 1 })
+  assert(f.columns == 192, f.columns)
+  assert(#f.active == 96, #f.active)
+  assert(f:step() == 96)
+end)
+
+test("trail fade steps exactly as the reference", function()
+  local want = { 1, .68, .45, .29, .18, .105, .06, .032 }
+  for age = 0, 39 do near(Field.level(age), want[math.floor(age / 5) + 1], 0, "age " .. age) end
+  assert(Field.level(40) == 0 and Field.level(-1) == 0)
+end)
+
+test("marks never move once stamped", function()
+  local f = Field.new({ width = 640, height = 360, seed = 9 })
+  f:step()
+  local s = f:slot(0)
+  local x, y, z = s.x[3], s.y[3], s.z[3]
+  for _ = 1, 39 do f:step() end
+  assert(s.x[3] == x and s.y[3] == y and s.z[3] == z)
+end)
+
+test("heads advance one character times their speed, then wrap", function()
+  local f = Field.new({ width = 640, height = 360, seed = 3 })
+  local i = f.active[1]
+  local y0 = f.Y[i]
+  f:step()
+  near(Field.wrap(y0 + 10 * f.speed[i], f.spanY), f.Y[i], 1e-9, "head y")
+  near(Field.wrap(1000, 100, -50), 0, 1e-9, "wrap")
+  near(Field.wrap(62.5 + 500, 500, 62.5), 62.5, 1e-9, "depth wrap")
+end)
+
+test("speeds are 0.7 to 1.3 and depths 210 to 847 as in the reference", function()
+  local f = Field.new({ width = 1920, height = 1080, seed = 11 })
+  for i = 1, f.columns do
+    assert(f.speed[i] >= 0.7 and f.speed[i] <= 1.3)
+  end
+  local f2 = Field.new({ width = 1920, height = 1080, seed = 12 })
+  -- depth is wrapped into [62.5, 562.5) only after the first stamp
+  for i = 1, f2.columns do assert(f2.Z[i] >= 209 and f2.Z[i] <= 848, f2.Z[i]) end
+end)
+
+test("a turn joins at the last visible glyph", function()
+  local f = Field.new({ width = 640, height = 360, seed = 4 })
+  for _ = 1, 5 do f:step() end
+  local i = f.active[1]
+  local lx, ly = f.lastX[i], f.lastY[i]
+  assert(f:setDirection("left"))
+  assert(f.X[i] == lx and f.Y[i] == ly)
+  f:step()
+  local s = f:slot(f.frame - 1)
+  assert(s.dx[1] == 0 and s.dy[1] == 0, "no slide across the joint")
+  assert(not f:setDirection("left"), "same direction is no turn")
+  assert(not f:setDirection("sideways"))
+end)
+
+test("copies: every lattice copy inside the view, sized by depth, with the frustum fade", function()
+  local f = Field.new({ width = 1000, height = 600, seed = 2 })
+  local seen = 0
+  f:copies(0, 0, 100, { 0, 0, 1000, 600 }, { -0.25, 1.05, 1.25, -0.45 }, function(px, py, size, depth, fade)
+    seen = seen + 1
+    near(size, 10 * 500 / depth, 1e-9, "size")
+    assert(depth > 40 and depth < 2000)
+    assert(fade >= 0 and fade <= 1)
+  end)
+  assert(seen >= 4, seen)   -- depths 100, 600, 1100, 1600
+end)
+
+test("color: marks keep the color they were stamped with", function()
+  local f = Field.new({ width = 640, height = 360, seed = 4 })
+  f:step()
+  assert(f:setColor("#ff0080"))
+  f:step()
+  near(f:slot(0).g[1], 0.8, 1e-9, "original")
+  near(f:slot(1).r[1], 0.8, 1e-9, "new")
+  assert(not f:setColor("green"))
+end)
+
+test("only the six straight directions exist", function()
+  local n = 0
+  for name, d in pairs(Field.DIRECTIONS) do
+    n = n + 1
+    local axes = (d[1] ~= 0 and 1 or 0) + (d[2] ~= 0 and 1 or 0) + (d[3] ~= 0 and 1 or 0)
+    assert(axes == 1, name .. " is not along one axis")
+  end
+  assert(n == 6)
+end)
+
+test("glyph textures: one per whole pixel size up to 24, square cells", function()
+  local G = core.Glyphs
+  for _, lod in ipairs(G.lods) do
+    assert(lod.cell == math.ceil(lod.em * 1.5), lod.em)
+    assert(lod.columns * lod.cell <= lod.width and math.ceil(71 / lod.columns) * lod.cell <= lod.height)
+    local f = io.open("Media/rain" .. lod.em .. ".tga", "rb")
+    assert(f, "missing texture " .. lod.em)
+    local head = f:read(18); f:close()
+    local w = head:byte(13) + head:byte(14) * 256
+    local h = head:byte(15) + head:byte(16) * 256
+    assert(w == lod.width and h == lod.height and head:byte(17) == 32, "texture size " .. lod.em)
+  end
+  for em = 3, 24 do
+    local found = false
+    for _, lod in ipairs(G.lods) do if lod.em == em then found = true end end
+    assert(found, em)
+  end
+end)
+
+-- Steering ---------------------------------------------------------------------
+test("steering: movement turns the rain after a short hold", function()
+  local s = Steering.new()
+  assert(s:update(0.05, 0) == "down")
+  s:press("forward", true)
+  assert(s:update(0.05, 7) == "down", "not yet")
+  s:update(0.1, 7)
+  assert(s:update(0.1, 7) == "toward")
+  s:press("left", true)
+  s:update(0.1, 7); s:update(0.1, 7); s:update(0.1, 7)
+  assert(s.current == "right", "strafing left sweeps the rain right")
+  s:press("left", false)
+  s:update(0.1, 7); s:update(0.1, 7); s:update(0.1, 7)
+  assert(s.current == "toward")
+  s:press("forward", false)
+  s:update(0.1, 0); s:update(0.1, 0); s:update(0.1, 0)
+  assert(s.current == "down")
+end)
+
+test("steering: a tap shorter than the hold changes nothing", function()
+  local s = Steering.new()
+  s:press("back", true); s:update(0.1, 4.5)
+  s:press("back", false); s:update(0.1, 0)
+  for _ = 1, 5 do s:update(0.1, 0) end
+  assert(s.current == "down")
+end)
+
+test("steering: speed sets the pace", function()
+  local s = Steering.new()
+  s:update(0.1, 0); near(s:pace(), 1, 0, "idle")
+  s:update(0.1, 7); near(s:pace(), 1, 1e-9, "run")
+  s:update(0.1, 14); near(s:pace(), 0.5, 1e-9, "mount")
+  s:update(0.1, 2.5); near(s:pace(), 1.6, 1e-9, "walk")
+end)
+
+-- The addon in a stand-in client --------------------------------------------------
+local function boot(opts)
+  opts = opts or {}
+  for k in pairs(package.loaded) do if k == "wow" then package.loaded[k] = nil end end
+  local W = require("wow")
+  W.screenW, W.screenH = opts.w or 1920, opts.h or 1080
+  W.print = function() end
+  W.install()
+  -- A character sheet: background art, a model frame with its own backdrop,
+  -- an item slot button with an icon, dark parchment text, a title.
+  local win = W.CreateFrame("Frame", "CharacterFrame", W.UIParent)
+  win:SetSize(384, 512); win:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 16, -116)
+  win._level = 5
+  local bg = win:CreateTexture("CharacterFrameBg", "BACKGROUND"); bg:SetAllPoints(win)
+  local art = win:CreateTexture(nil, "ARTWORK"); art:SetSize(256, 256); art:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
+  local portrait = win:CreateTexture(nil, "ARTWORK"); portrait:SetSize(60, 60); portrait:SetPoint("TOPLEFT", win, "TOPLEFT", -6, 6)
+  local title = win:CreateFontString(nil, "OVERLAY")
+  local ink = win:CreateFontString(nil, "ARTWORK"); ink._color = { 0.18, 0.12, 0.06, 1 }
+  local model = W.CreateFrame("PlayerModel", "CharacterModelFrame", win)
+  model:SetSize(230, 320); model:SetPoint("TOPLEFT", win, "TOPLEFT", 70, -80)
+  local modelBg = model:CreateTexture(nil, "BACKGROUND"); modelBg:SetAllPoints(model)
+  local slot = W.CreateFrame("ItemButton", "CharacterHeadSlot", win)
+  slot:SetSize(37, 37); slot:SetPoint("TOPLEFT", win, "TOPLEFT", 20, -80)
+  local icon = slot:CreateTexture(nil, "BACKGROUND"); icon:SetAllPoints(slot)
+  local other = W.CreateFrame("Frame", "SomeAddonPanel", win); other:SetSize(300, 300); other:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
+  local otherBg = other:CreateTexture(nil, "BACKGROUND"); otherBg:SetAllPoints(other)
+  W.insecure = { SomeAddonPanel = true, SomeAddonWindow = true }
+  local foreign = W.CreateFrame("Frame", "SomeAddonWindow", W.UIParent); foreign:SetSize(300, 300); foreign:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 600, -100)
+  local foreignBg = foreign:CreateTexture(nil, "BACKGROUND"); foreignBg:SetAllPoints(foreign)
+  UIPanelWindows.SomeAddonWindow = {}
+  win:Hide()
+  local ns = W.load(".")
+  local events = ns.Rain.events
+  events:fire("ADDON_LOADED", "MatrixRainUI")
+  events:fire("PLAYER_LOGIN")
+  return W, ns, { win = win, bg = bg, art = art, portrait = portrait, title = title, ink = ink, modelBg = modelBg, icon = icon,
+    otherBg = otherBg, foreignBg = foreignBg }
+end
+_G.BOOT = boot
+
+test("client: only Blizzard windows get rain", function()
+  local _, ns, f = boot()
+  assert(ns.Rain.byWindow[f.win], "character sheet attached")
+  assert(not ns.Rain.byWindow[_G.SomeAddonWindow], "other addons' windows left alone")
+end)
+
+test("client: background art goes black, controls and text stay", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  assert(f.bg._alpha == 0, "window background hidden")
+  assert(f.art._alpha == 0, "large art hidden")
+  assert(f.modelBg._alpha == 0, "backdrop behind the character hidden")
+  assert(f.portrait._alpha == 1, "portrait kept")
+  assert(f.icon._alpha == 1, "item slot kept")
+  assert(f.otherBg._alpha == 1, "another addon's panel inside the window kept")
+  assert(f.foreignBg._alpha == 1)
+  assert(f.title._color[1] == 1, "gold title kept")
+  assert(f.ink._color[1] > 0.8, "dark parchment text lightened")
+  -- Blizzard recolors the text dark again: it is lightened again
+  f.ink:SetTextColor(0.2, 0.1, 0.05)
+  assert(f.ink._color[1] > 0.8)
+  local p = ns.Rain.byWindow[f.win]
+  assert(p.back._solid[1] == 0 and p.back._solid[4] == 1, "black backdrop")
+  assert(p.frame:GetFrameLevel() == 3 and p.cohorts[0]:GetFrameLevel() == 4, "backdrop and rain under the window")
+  -- off puts everything back
+  ns.Rain:set("enabled", false)
+  assert(f.bg._alpha == 1 and f.art._alpha == 1 and f.modelBg._alpha == 1)
+  near(f.ink._color[1], 0.18, 1e-9, "ink back")
+  ns.Rain:set("enabled", true)
+  assert(f.bg._alpha == 0)
+end)
+
+test("client: rain falls while a window is open and stops when it closes", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  local p = ns.Rain.byWindow[f.win]
+  W.run(1, 60)
+  assert(p.live > 1000, p.live)
+  local steps = ns.Rain.steps
+  near(steps, 1 / 0.035, 2, "steps a second")
+  f.win:Hide()
+  assert(p.live == 0)
+  W.run(0.5, 60)
+  assert(ns.Rain.steps == steps, "no work with nothing open")
+end)
+
+test("client: the panel draws exactly the field's copies", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  W.run(0.5, 60)
+  local p = ns.Rain.byWindow[f.win]
+  local field = ns.Rain.field
+  local want = 0
+  for age = 0, 39 do
+    local s = field:slot(field.frame - 1 - age)
+    for n = 1, s.n do
+      want = want + field:copies(s.x[n], s.y[n], s.z[n], p.rect, ns.Glyphs.box, function() end)
+    end
+  end
+  assert(p.live == want, p.live .. " vs " .. want)
+  -- trail fade per cohort
+  local newest = field.frame - 1
+  for i = 0, 40 do
+    local c = p.cohorts[i]
+    if c.birth >= 0 then near(c.alpha, Field.level(newest - c.birth), 1e-9, "cohort alpha") end
+  end
+end)
+
+test("client: small glyphs sit on whole screen pixels at their own size", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  W.run(0.4, 60)
+  local p = ns.Rain.byWindow[f.win]
+  local k = 1080 / 768
+  local checked = 0
+  for i = 0, 40 do
+    local c = p.cohorts[i]
+    for n = 1, c.n do
+      local t = c.textures[n]
+      if t.lod.em <= 24 then
+        local l, _, _, top = t:rect()
+        near(t._w * k, t.lod.cell, 1e-6, "edge")
+        near(l * k, math.floor(l * k + 0.5), 1e-6, "left")
+        near(top * k, math.floor(top * k + 0.5), 1e-6, "top")
+        checked = checked + 1
+      end
+    end
+  end
+  assert(checked > 1000, checked)
+  local lod, isExact = ns.Panel.pickLod(10.4)
+  assert(isExact and lod.em == 10)
+  lod, isExact = ns.Panel.pickLod(37)
+  assert(not isExact and lod.em == 40)
+end)
+
+test("client: steady running allocates nothing new", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  W.run(2, 60)
+  collectgarbage("collect"); collectgarbage("stop")
+  local before = collectgarbage("count")
+  W.run(1, 60)
+  local grew = collectgarbage("count") - before
+  collectgarbage("restart")
+  -- the stand-in client itself allocates a little per call (anchor tables);
+  -- the addon's own share is measured separately in tools/cost.lua
+  assert(grew < 4000, grew)
+end)
+
+test("client: moving forward turns the rain toward you", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  MoveForwardStart()
+  W.speed = 7
+  W.run(0.5, 60)
+  assert(ns.Rain.field.direction == "toward", ns.Rain.field.direction)
+  MoveForwardStop(); W.speed = 0
+  W.run(0.5, 60)
+  assert(ns.Rain.field.direction == "down")
+end)
+
+test("client: windows found in combat wait until combat ends", function()
+  local W, ns = boot()
+  W.combat = true
+  local late = W.CreateFrame("Frame", "AchievementFrame", W.UIParent); late:SetSize(700, 500); late:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 100, -100)
+  ns.Rain.events:fire("ADDON_LOADED", "Blizzard_AchievementUI")
+  assert(not ns.Rain.byWindow[late])
+  W.combat = false
+  ns.Rain.events:fire("PLAYER_REGEN_ENABLED")
+  assert(ns.Rain.byWindow[late])
+end)
+
+test("client: moving a window redraws the rain where it now is", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  W.run(0.3, 60)
+  local p = ns.Rain.byWindow[f.win]
+  local left = p.rect[1]
+  f.win:SetPoint("TOPLEFT", W.UIParent, "TOPLEFT", 300, -116)
+  W.run(0.2, 60)
+  assert(p.rect[1] > left)
+end)
+
+test("client: slash commands", function()
+  local W, ns, f = boot()
+  SlashCmdList.MATRIXRAINUI("strength 50")
+  assert(MatrixRainUIDB.strength == 50)
+  SlashCmdList.MATRIXRAINUI("color pink")
+  assert(MatrixRainUIDB.color == "#ff0080")
+  SlashCmdList.MATRIXRAINUI("reset")
+  assert(ns.Rain:get("color") == "#00ff41" and ns.Rain:get("strength") == 100)
+  SlashCmdList.MATRIXRAINUI("probe"); SlashCmdList.MATRIXRAINUI("stats")
+end)
+
+
+test("camera: paths and rotation match Matrix Rain Omni's own code", function()
+  local pipe = io.popen("node tools/camera_ref.cjs 2>/dev/null")
+  local lines = 0
+  for line in pipe:lines() do
+    local v = {}
+    for w in line:gmatch("%S+") do v[#v + 1] = w end
+    local mode, t = v[1], tonumber(v[2])
+    local y, p, r = Camera.angles(mode, t)
+    near(y, tonumber(v[3]), 1e-9, mode .. " yaw"); near(p, tonumber(v[4]), 1e-9, mode .. " pitch"); near(r, tonumber(v[5]), 1e-9, mode .. " roll")
+    local R = Camera.rotation(y, p, r)
+    for i = 1, 9 do near(R[i], tonumber(v[5 + i]), 1e-9, mode .. " row " .. i) end
+    lines = lines + 1
+  end
+  pipe:close()
+  assert(lines == 18, "reference lines " .. lines)
+end)
+
+test("camera: speeds and the long-gap rule follow the reference clock", function()
+  local cam = Camera.new("gyroscope")
+  cam:advance(0.05); near(cam.time, 0.05 * 0.25, 1e-12, "gyroscope time")
+  cam:advance(0.2); near(cam.time, (0.05 + 0.1) * 0.25, 1e-12, "dt capped at 0.1")
+  cam:advance(0.3); near(cam.time, 0.15 * 0.25, 1e-12, "gap over 250 ms adds nothing")
+  local c2 = Camera.new("corkscrew"); c2:advance(0.1); near(c2.time, 0.1 * 0.75, 1e-12, "corkscrew rate")
+  local c3 = Camera.new("showcase"); c3:advance(0.1); near(c3.time, 0.1 * 2.5, 1e-12, "showcase rate")
+  local f = Camera.new("fixed"); f:advance(0.1); assert(f.time == 0 and not f:moving())
+end)
+
+-- Every visible copy of the field under rotation R, found by trying every
+-- lattice cell in a wide box (slow but sure).
+local function bruteCopies(field, R, rect)
+  local F, cx, cy, font = Field.FOCAL, field.cx, field.cy, field.font
+  local box = core.Glyphs.box
+  local list = {}
+  for age = 0, 39 do
+    local s = field:slot(field.frame - 1 - age)
+    for n = 1, s.n do
+      for ix = -6, 6 do for iy = -6, 6 do for iz = -9, 9 do
+        local x, y, z = s.x[n] + ix * field.spanX, s.y[n] + iy * field.spanY, s.z[n] + iz * Field.Z_SPAN - F
+        local vx = R[1] * x + R[2] * y + R[3] * z
+        local vy = R[4] * x + R[5] * y + R[6] * z
+        local vz = R[7] * x + R[8] * y + R[9] * z + F
+        if vz > Field.NEAR and vz < Field.FAR then
+          local scale = F / vz
+          local size = font * scale
+          local px, py = cx + vx * scale, cy + vy * scale
+          if px + box[3] * size >= rect[1] and px + box[1] * size <= rect[3] and py - box[2] * size <= rect[4] and py - box[4] * size >= rect[2] then
+            list[#list + 1] = px
+          end
+        end
+      end end end
+    end
+  end
+  return list
+end
+
+test("camera: the window draws every copy the turned view can see, and only those", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  W.run(0.5, 60)
+  local p = ns.Rain.byWindow[f.win]
+  local field = ns.Rain.field
+  for _, case in ipairs({ { "gyroscope", 0 }, { "corkscrew", 4 }, { "gyroscope", 17 }, { "showcase", 55 } }) do
+    do
+      local mode, t = case[1], case[2]
+      local R = Camera.rotation(Camera.angles(mode, t))
+      local want = #bruteCopies(field, R, p.rect)
+      p.light = 0
+      p:orbit(field.frame - 1, 1, R, 1e9)
+      assert(p.live == want, ("%s t=%s: %d vs %d"):format(mode, t, p.live, want))
+      assert(want > 0)
+    end
+  end
+end)
+
+test("camera: with no turn the camera view is the fixed view", function()
+  local W, ns, f = boot()
+  f.win:Show()
+  W.run(0.5, 60)
+  local p = ns.Rain.byWindow[f.win]
+  local fixed = p.live
+  local field = ns.Rain.field
+  p.light = 0
+  p:orbit(field.frame - 1, 1, Camera.rotation(0, 0, 0), 1e9)
+  assert(p.live == fixed, p.live .. " vs " .. fixed)
+end)
+
+test("client: corkscrew and gyroscope turn the camera, glyphs stay square and upright", function()
+  for _, mode in ipairs({ "corkscrew", "gyroscope" }) do
+    local W, ns, f = boot()
+    SlashCmdList.MATRIXRAINUI("camera " .. mode)
+    assert(MatrixRainUIDB.camera == mode)
+    f.win:Show()
+    W.run(1, 60)
+    local p = ns.Rain.byWindow[f.win]
+    local cam = ns.Rain.camera
+    assert(cam.mode == mode and cam.time > 0)
+    -- every glyph drawn is square, unrotated, and where the camera puts it
+    local seen = 0
+    for i = 0, 40 do
+      local c = p.cohorts[i]
+      for k = 1, c.nactive or 0 do
+        local t = c.active[k]
+        assert(t._w == t._h, "square glyph")
+        assert(not t._rotation, "no texture rotation")
+        seen = seen + 1
+      end
+    end
+    assert(seen > 100, "copies " .. seen)
+    -- the same glyph lands somewhere else once the camera has turned
+    local R1 = { unpack(cam.R) }
+    local field = ns.Rain.field
+    local s = field:slot(field.frame - 5)
+    local function project(R, n)
+      local x, y, z = s.x[n], s.y[n], s.z[n] - 500
+      local vz = R[7] * x + R[8] * y + R[9] * z + 500
+      return (R[1] * x + R[2] * y + R[3] * z) * 500 / vz, vz
+    end
+    W.run(0.5, 60)
+    local moved = 0
+    for n = 1, s.n do
+      local a = project(R1, n)
+      local b = project(cam.R, n)
+      if math.abs(a - b) > 0.5 then moved = moved + 1 end
+    end
+    assert(moved > s.n / 2, "marks moved " .. moved .. " of " .. s.n)
+    SlashCmdList.MATRIXRAINUI("camera fixed")
+    W.run(0.2, 60)
+    local want = 0
+    for age = 0, 39 do
+      local sl = field:slot(field.frame - 1 - age)
+      for n = 1, sl.n do want = want + field:copies(sl.x[n], sl.y[n], sl.z[n], p.rect, ns.Glyphs.box, function() end) end
+    end
+    assert(p.live == want, "back to fixed " .. p.live .. " vs " .. want)
+  end
+end)
+
+test("client: the turning camera keeps to its work budget, dropping the faintest first", function()
+  local W, ns, f = boot()
+  SlashCmdList.MATRIXRAINUI("camera gyroscope")
+  f.win:Show()
+  ns.Rain.ORBIT_WORK = 1e9
+  W.run(0.5, 60)
+  local p = ns.Rain.byWindow[f.win]
+  local full = p.live
+  ns.Rain.ORBIT_WORK = 2000
+  W.run(1.5, 60)
+  assert(p.work <= 2000 * 1.3, "work " .. p.work)
+  assert(p.live < full and p.live > 0, p.live .. " of " .. full)
+  -- what is left out is dim: every glyph still drawn clears the raised floor
+  local newest = ns.Rain.field.frame - 1
+  for i = 0, 40 do
+    local c = p.cohorts[i]
+    if c.birth >= 0 then
+      local lv = Field.level(newest - c.birth)
+      for k = 1, c.nactive do
+        local t = c.active[k]
+        assert(lv * t.edge * (t.fade + 1 / 128) >= p.light / 1.15 - 1e-6, "dim glyph kept")
+      end
+    end
+  end
+  -- the newest step is always drawn in full brightness first
+  local c0 = p.cohorts[newest % 41]
+  assert(c0.birth == newest and c0.n > 0)
+end)
+
+say(("%d passed, %d failed"):format(passed, failed))
+os.exit(failed == 0 and 0 or 1)
